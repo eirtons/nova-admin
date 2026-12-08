@@ -76,14 +76,11 @@ class FrontendIntegrationTest extends TestCase
         $this->assertCount(0, $response->headers->getCookies());
     }
 
-    public function test_hsts_is_sent_only_over_https(): void
+    public function test_package_does_not_emit_hsts_header(): void
     {
         Route::get('/hsts-probe', fn () => 'ok');
 
         $this->get('http://localhost/hsts-probe')->assertHeaderMissing('Strict-Transport-Security');
-        $this->get('https://localhost/hsts-probe')->assertHeader('Strict-Transport-Security', 'max-age=31536000');
-
-        config(['nova-admin.security.hsts' => false]);
         $this->get('https://localhost/hsts-probe')->assertHeaderMissing('Strict-Transport-Security');
     }
 }

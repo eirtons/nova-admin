@@ -94,7 +94,7 @@ php artisan serve
 内容位完全没放默认警告，`--strict` 时失败。项目测试里断言 `nova-admin:doctor` 退出码为 0 即可守住模板契约。
 
 前台只读页面挂 `nova.public` 中间件组（不启会话、无 Cookie、带 `Cache-Control`，可进 CDN 边缘缓存），
-缓存时长见 `nova-admin.page_cache`。包同时全局下发 HSTS（仅 HTTPS 请求，`nova-admin.security.hsts` 可关）。
+缓存时长见 `nova-admin.page_cache`。
 
 ```php
 // bootstrap/app.php
@@ -321,7 +321,6 @@ GPT 要求 slot 定义早于 `enableServices`，即 `global_head` 放最后—�
 'ad_disabled_views'   => ['pages.show', 'errors::404'],             // 不投广告的视图
 'page_cache'   => ['ttl' => 3600, 'cdn_ttl' => 86400],
 'cloudflare'   => ['api_token' => env('CLOUDFLARE_API_TOKEN'), 'zone_id' => env('CLOUDFLARE_ZONE_ID')],
-'security'     => ['hsts' => true],
 'navigation'   => [
     'groups' => ['settings' => '基础设置', 'content' => '内容管理', 'system' => '系统'],
     'sort' => 90,

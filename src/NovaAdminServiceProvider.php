@@ -3,7 +3,6 @@
 namespace Inova\NovaAdmin;
 
 use Illuminate\Contracts\Foundation\CachesConfiguration;
-use Illuminate\Contracts\Http\Kernel as HttpKernel;
 use Illuminate\Http\Middleware\TrustProxies;
 use Illuminate\Routing\Middleware\SubstituteBindings;
 use Illuminate\Routing\Router;
@@ -14,7 +13,6 @@ use Illuminate\Support\Facades\View;
 use Illuminate\Support\ServiceProvider;
 use Illuminate\Support\ViewErrorBag;
 use Inova\NovaAdmin\Http\Middleware\CacheablePage;
-use Inova\NovaAdmin\Http\Middleware\SecurityHeaders;
 use Inova\NovaAdmin\Models\StaticPage;
 use Inova\NovaAdmin\Console\Commands\BuildSitemapCommand;
 use Inova\NovaAdmin\Console\Commands\ClearCacheCommand;
@@ -183,7 +181,6 @@ class NovaAdminServiceProvider extends ServiceProvider
             CacheablePage::class,
         ]);
 
-        $this->app->make(HttpKernel::class)->pushMiddleware(SecurityHeaders::class);
     }
 
     /**

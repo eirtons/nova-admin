@@ -6,6 +6,10 @@
 
 ## [未发布]
 
+## [2.11.0] - 2026-12-08
+### 移除
+- 彻底移除应用层全局 HSTS 中间件 `SecurityHeaders` 与 `config/nova-admin.php` 中的 `security`（`NOVA_HSTS` / `hsts_max_age`）配置段，统一由宝塔 Nginx 传输层下发 `Strict-Transport-Security`，避免双 HSTS 响应头（保留 `trustProxies()` 反代 HTTPS 识别逻辑）。
+
 ## [2.10.1] - 2026-11-25
 ### 修复
 - `SitemapService` 解析首页相对路径 `'/'` 时不再额外追加尾斜杠，保持与 Laravel 默认 `url('/')`、`route()` 及 `<x-nova-seo />` canonical 一致。
