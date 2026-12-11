@@ -210,12 +210,15 @@ return [
         ],
         'frontend' => [
             // 静态页脱离 web 组（无会话、无 Cookie）才能进 CDN 边缘缓存。
-            // 若把 view 换成了含 @csrf 表单的模板，置 false 退回 web 组。
+            // 若把 view 换成了含 @csrf 表单的模板，置 false 退回 web 组；
+            // 仅个别页（如带联系表单的 contact）需要自建 web 路由时，用 except 排除即可，
+            // 其余法务页仍自动走包内缓存路由，被排除的 slug 仍保留后台编辑与 $footerPages。
             'cacheable' => env('NOVA_STATIC_FRONTEND_CACHEABLE', true),
 
             'enabled'    => env('NOVA_STATIC_FRONTEND', true),
             'view'       => 'nova-admin::static-page',
             'route_name' => 'pages.show',
+            'except'     => [],
         ],
         'footer_views' => ['layouts.app'],
     ],

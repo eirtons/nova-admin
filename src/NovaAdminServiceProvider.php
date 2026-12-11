@@ -288,7 +288,8 @@ class NovaAdminServiceProvider extends ServiceProvider
 
     /**
      * 前台静态页：static_pages 表为唯一数据源，后台保存前台即生效。
-     * 仅注册 presets 内的 slug，不劫持其他 URL；项目自建静态页路由时置 frontend.enabled=false。
+     * 仅注册 presets 内且未被 frontend.except 排除的 slug，不劫持其他 URL；
+     * 项目全部自建静态页路由时置 frontend.enabled=false，仅个别页自建（如带表单的 contact）时配 frontend.except。
      */
     protected function registerStaticPageFrontend(): void
     {
@@ -296,7 +297,15 @@ class NovaAdminServiceProvider extends ServiceProvider
             return;
         }
 
-        $slugs = array_keys((array) config('nova-admin.static_pages.presets', []));
+        $except = array_values(array_filter(
+            (array) config('nova-admin.static_pages.frontend.except', []),
+            static fn (mixed $slug): bool => is_string($slug) && $slug !== '',
+        ));
+
+        $slugs = array_values(array_diff(
+            array_keys((array) config('nova-admin.static_pages.presets', [])),
+            $except,
+        ));
 
         if ($slugs === []) {
             return;

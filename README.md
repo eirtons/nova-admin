@@ -175,9 +175,12 @@ Meta Description 留空时自动取正文摘要。前台模板契约三件套：
     'frontend' => [
         'view'       => 'pages.show',   // 换成你的 Blade，收 $page 变量
         'route_name' => 'pages.show',
+        'except'     => ['contact'],    // 仅把需要自建路由的页（如带 @csrf 表单）让给项目自行注册
     ],
 ],
 ```
+
+> 配了 `except` 后，被排除的 slug 仍保留在后台「静态页面」编辑与 `$footerPages` 列表中（页脚链接建议用 `url('/'.$page->slug.'/')`），其余未排除的法务页继续走包内自动路由与边缘缓存；若使用包内 sitemap，被排除页需由项目自行补入。
 
 多主题项目视图名需动态解析（如 `theme_view('page')`）时，关闭包路由自己写，
 但**数据仍读 `static_page()`，不要建自己的表**：

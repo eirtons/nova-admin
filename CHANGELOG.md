@@ -6,6 +6,10 @@
 
 ## [未发布]
 
+## [2.12.0] - 2026-12-11
+### 新增
+- `config/nova-admin.php` 的 `static_pages.frontend` 新增 `except` 配置项（默认 `[]`），允许仅将个别静态页（如带 `@csrf` 联系表单的 `contact`）排除出包内自动前台路由与内置静态页 sitemap，由宿主自行注册 `web` 路由；其余法务页继续自动走包内 `CacheablePage` 边缘缓存，被排除的 slug 仍保留后台「静态页面」编辑与 `$footerPages` 注入。
+
 ## [2.11.0] - 2026-12-08
 ### 移除
 - 彻底移除应用层全局 HSTS 中间件 `SecurityHeaders` 与 `config/nova-admin.php` 中的 `security`（`NOVA_HSTS` / `hsts_max_age`）配置段，统一由宝塔 Nginx 传输层下发 `Strict-Transport-Security`，避免双 HSTS 响应头（保留 `trustProxies()` 反代 HTTPS 识别逻辑）。

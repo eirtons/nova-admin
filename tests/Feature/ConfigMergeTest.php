@@ -107,4 +107,19 @@ class ConfigMergeTest extends TestCase
             $this->assertArrayHasKey($key, config('nova-admin.site_defaults'));
         }
     }
+
+    public function test_static_pages_frontend_except_merges_cleanly(): void
+    {
+        $this->mergeHostConfig([
+            'static_pages' => [
+                'frontend' => [
+                    'except' => ['contact'],
+                ],
+            ],
+        ]);
+
+        $this->assertSame(['contact'], config('nova-admin.static_pages.frontend.except'));
+        $this->assertTrue(config('nova-admin.static_pages.frontend.enabled'));
+        $this->assertSame('pages.show', config('nova-admin.static_pages.frontend.route_name'));
+    }
 }
