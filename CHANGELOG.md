@@ -6,6 +6,16 @@
 
 ## [未发布]
 
+## [2.13.0] - 2026-12-17
+### 新增
+- `config/nova-admin.php` 的 `page_cache` 新增向后兼容配置项：`cap_at_end_of_day`（默认 `false`）、`stale_while_revalidate`（默认 `3600`）与 `stale_if_error`（默认 `86400`）。
+- `SiteConfigService::flush()`（同步暴露于 `SiteConfig` Facade）：统一清理 `Cache::memo()`、底层缓存与请求内状态。
+
+### 变更
+- `SiteConfigService` 改为通过 `Cache::memo()->remember('nova_admin:site_configs', 3600, ...)` 一次性整表拉取并跨请求缓存站点配置，消除同页多 key 逐条查库；`set()`、`forget()` 与 `SiteConfig` 模型 `saved`/`deleted` 事件同步失效缓存，保留迁移前空库 `QueryException` 降级（不缓存异常态）及无 `cache` 绑定容错。
+- `AdService` 启用广告位升级为 `Cache::memo()->remember('nova_admin:active_ad_spots', 3600, ...)` 跨请求缓存，`flush()` 与 `AdSpot` 模型事件 / 批量清空停用同步清理 memo 与底层缓存，保留空库与无 `cache` 绑定容错。
+- `CacheablePage` 默认取消按自然日午夜截断 `s-maxage`（仅在 `page_cache.cap_at_end_of_day=true` 时封顶并保留 300 秒下限），避免全站边缘缓存在 00:00 同步过期引发回源雪崩，并按配置动态拼装 `stale-while-revalidate` 与 `stale-if-error` 指令。
+
 ## [2.12.0] - 2026-12-11
 ### 新增
 - `config/nova-admin.php` 的 `static_pages.frontend` 新增 `except` 配置项（默认 `[]`），允许仅将个别静态页（如带 `@csrf` 联系表单的 `contact`）排除出包内自动前台路由与内置静态页 sitemap，由宿主自行注册 `web` 路由；其余法务页继续自动走包内 `CacheablePage` 边缘缓存，被排除的 slug 仍保留后台「静态页面」编辑与 `$footerPages` 注入。

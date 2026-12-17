@@ -122,4 +122,26 @@ class ConfigMergeTest extends TestCase
         $this->assertTrue(config('nova-admin.static_pages.frontend.enabled'));
         $this->assertSame('pages.show', config('nova-admin.static_pages.frontend.route_name'));
     }
+
+    public function test_page_cache_defaults_merge_cleanly_with_host_overrides(): void
+    {
+        $this->mergeHostConfig([
+            'page_cache' => [
+                'ttl' => 1800,
+            ],
+        ]);
+
+        $this->assertSame(1800, config('nova-admin.page_cache.ttl'));
+        $this->assertSame(86400, config('nova-admin.page_cache.cdn_ttl'));
+        $this->assertFalse(config('nova-admin.page_cache.cap_at_end_of_day'));
+        $this->assertSame(3600, config('nova-admin.page_cache.stale_while_revalidate'));
+        $this->assertSame(86400, config('nova-admin.page_cache.stale_if_error'));
+
+        $this->mergeHostConfig([
+            'page_cache' => [
+                'cap_at_end_of_day' => false,
+            ],
+        ]);
+        $this->assertFalse(config('nova-admin.page_cache.cap_at_end_of_day'));
+    }
 }

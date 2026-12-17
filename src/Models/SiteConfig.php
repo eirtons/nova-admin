@@ -4,6 +4,7 @@ namespace Inova\NovaAdmin\Models;
 
 use Illuminate\Database\Eloquent\Model;
 use Inova\NovaAdmin\Services\EdgeCacheService;
+use Inova\NovaAdmin\Services\SiteConfigService;
 
 class SiteConfig extends Model
 {
@@ -19,8 +20,14 @@ class SiteConfig extends Model
 
     protected static function booted(): void
     {
-        // 站点名、SEO、ads.txt / robots.txt 都存在这里，前台整页缓存里带着旧值
-        static::saved(fn () => app(EdgeCacheService::class)->purgeLater('site_configs'));
-        static::deleted(fn () => app(EdgeCacheService::class)->purgeLater('site_configs'));
+        // 站点名、SEO、ads.txt / robots.txt 都存在这里，保存/删除后同步清应用与边缘缓存
+        static::saved(fn () => static::flushCaches());
+        static::deleted(fn () => static::flushCaches());
+    }
+
+    protected static function flushCaches(): void
+    {
+        app(SiteConfigService::class)->flush();
+        app(EdgeCacheService::class)->purgeLater('site_configs');
     }
 }

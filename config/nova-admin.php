@@ -231,10 +231,15 @@ return [
     | 浏览器用 max-age，CDN 用 s-maxage；ttl 设为 0 整体关闭。
     | 浏览器那份清不掉（副本在访客机器上）所以给 1 小时；
     | CDN 那份后台改动后会自动清（见下方 cloudflare），给满一天换命中率。
+    | 默认不按自然日午夜截断（cap_at_end_of_day=false），避免全站边缘缓存在 00:00 同步过期引发雪崩；
+    | 若页面含严格按自然日切换的内容，可将 cap_at_end_of_day 设为 true。
     */
     'page_cache' => [
-        'ttl'     => (int) env('PAGE_CACHE_TTL', 3600),
-        'cdn_ttl' => (int) env('PAGE_CACHE_CDN_TTL', 86400),
+        'ttl'                    => (int) env('PAGE_CACHE_TTL', 3600),
+        'cdn_ttl'                => (int) env('PAGE_CACHE_CDN_TTL', 86400),
+        'cap_at_end_of_day'      => (bool) env('PAGE_CACHE_CAP_AT_END_OF_DAY', false),
+        'stale_while_revalidate' => (int) env('PAGE_CACHE_STALE_WHILE_REVALIDATE', 3600),
+        'stale_if_error'         => (int) env('PAGE_CACHE_STALE_IF_ERROR', 86400),
     ],
 
     /*

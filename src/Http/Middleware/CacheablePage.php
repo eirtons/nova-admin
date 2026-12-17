@@ -44,14 +44,29 @@ class CacheablePage
             return $response;
         }
 
-        // 边缘副本不跨自然日：页面上常有随日期变化的内容，跨天的副本会把昨天的带到今天。
-        // 留 5 分钟下限，避免临近午夜时 TTL 掉到几秒。
-        $cdnTtl = min($cdnTtl, max(300, (int) now()->diffInSeconds(now()->endOfDay())));
+        // 仅在显式开启时按自然日午夜封顶；默认关闭，避免全站边缘缓存在 00:00 同时失效引发回源雪崩。
+        if ((bool) config('nova-admin.page_cache.cap_at_end_of_day', false)) {
+            // 留 5 分钟下限，避免临近午夜时 TTL 掉到几秒。
+            $cdnTtl = min($cdnTtl, max(300, (int) now()->diffInSeconds(now()->endOfDay())));
+        }
 
-        $response->headers->set(
-            'Cache-Control',
-            sprintf('public, max-age=%d, s-maxage=%d, stale-while-revalidate=60', $ttl, $cdnTtl)
-        );
+        $directives = [
+            'public',
+            "max-age={$ttl}",
+            "s-maxage={$cdnTtl}",
+        ];
+
+        $staleWhileRevalidate = (int) config('nova-admin.page_cache.stale_while_revalidate', 3600);
+        if ($staleWhileRevalidate > 0) {
+            $directives[] = "stale-while-revalidate={$staleWhileRevalidate}";
+        }
+
+        $staleIfError = (int) config('nova-admin.page_cache.stale_if_error', 86400);
+        if ($staleIfError > 0) {
+            $directives[] = "stale-if-error={$staleIfError}";
+        }
+
+        $response->headers->set('Cache-Control', implode(', ', $directives));
 
         return $response;
     }

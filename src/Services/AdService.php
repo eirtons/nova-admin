@@ -2,17 +2,34 @@
 
 namespace Inova\NovaAdmin\Services;
 
+use Illuminate\Database\QueryException;
+use Illuminate\Support\Facades\Cache;
 use Inova\NovaAdmin\Models\AdSpot;
 
 class AdService
 {
+    public const CACHE_KEY = 'nova_admin:active_ad_spots';
+
+    protected const CACHE_TTL = 3600;
+
     /** @var array<string, array{head_code: ?string, body_code: ?string}>|null */
     protected ?array $activeSpots = null;
 
-    /** 广告位有写入时必须调用，否则同一请求内会读到旧代码。 */
+    /** 广告位有写入时必须调用，同步清 memo、底层缓存与请求内状态。 */
     public function flush(): void
     {
         $this->activeSpots = null;
+
+        if (! $this->hasCache()) {
+            return;
+        }
+
+        try {
+            Cache::memo()->forget(self::CACHE_KEY);
+            Cache::forget(self::CACHE_KEY);
+        } catch (QueryException) {
+            // database 缓存表尚未迁移时忽略
+        }
     }
 
     public function body(string $position): string
@@ -60,19 +77,79 @@ class AdService
             return '';
         }
 
-        // 一个页面通常要取多个广告位，逐位查询会打出 N 条 SQL；请求内一次查全再缓存。
-        if ($this->activeSpots === null) {
-            $this->activeSpots = AdSpot::query()
-                ->where('is_active', true)
-                ->get(['position', 'head_code', 'body_code'])
-                ->keyBy('position')
-                ->map(fn (AdSpot $spot) => [
-                    'head_code' => $spot->head_code,
-                    'body_code' => $spot->body_code,
-                ])
-                ->all();
+        $spots = $this->loadActiveSpots();
+
+        return trim((string) ($spots[$position][$column] ?? ''));
+    }
+
+    /**
+     * 一次拉全所有启用广告位并跨请求缓存；首次迁移前空库等异常返回空数组且不缓存异常态。
+     *
+     * @return array<string, array{head_code: ?string, body_code: ?string}>
+     */
+    protected function loadActiveSpots(): array
+    {
+        if ($this->activeSpots !== null) {
+            return $this->activeSpots;
         }
 
-        return trim((string) ($this->activeSpots[$position][$column] ?? ''));
+        if (! $this->hasCache()) {
+            try {
+                return $this->activeSpots = $this->fetchActiveSpotsFromDatabase();
+            } catch (QueryException) {
+                return [];
+            }
+        }
+
+        $dbFailed = false;
+
+        try {
+            $cached = Cache::memo()->remember(
+                self::CACHE_KEY,
+                self::CACHE_TTL,
+                function () use (&$dbFailed): array {
+                    try {
+                        return $this->fetchActiveSpotsFromDatabase();
+                    } catch (QueryException $e) {
+                        $dbFailed = true;
+
+                        throw $e;
+                    }
+                },
+            );
+
+            return $this->activeSpots = is_array($cached) ? $cached : [];
+        } catch (QueryException) {
+            if ($dbFailed) {
+                return [];
+            }
+
+            try {
+                return $this->activeSpots = $this->fetchActiveSpotsFromDatabase();
+            } catch (QueryException) {
+                return [];
+            }
+        }
+    }
+
+    /**
+     * @return array<string, array{head_code: ?string, body_code: ?string}>
+     */
+    protected function fetchActiveSpotsFromDatabase(): array
+    {
+        return AdSpot::query()
+            ->where('is_active', true)
+            ->get(['position', 'head_code', 'body_code'])
+            ->keyBy('position')
+            ->map(fn (AdSpot $spot) => [
+                'head_code' => $spot->head_code,
+                'body_code' => $spot->body_code,
+            ])
+            ->all();
+    }
+
+    protected function hasCache(): bool
+    {
+        return app()->bound('cache') && Cache::getFacadeApplication() !== null;
     }
 }

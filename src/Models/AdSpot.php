@@ -23,7 +23,7 @@ class AdSpot extends Model
 
     protected static function booted(): void
     {
-        // AdService 在请求内缓存全部启用广告位；后台一保存就得让缓存失效。
+        // AdService 跨请求与请求内缓存全部启用广告位；后台一保存就得让缓存失效。
         static::saved(fn () => static::flushCaches());
         static::deleted(fn () => static::flushCaches());
     }

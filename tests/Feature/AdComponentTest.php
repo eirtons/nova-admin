@@ -244,6 +244,46 @@ class AdComponentTest extends TestCase
         $this->assertSame('', app(AdService::class)->body('home_banner1'));
     }
 
+    public function test_active_spots_are_cached_across_requests_and_flushed_on_model_events(): void
+    {
+        $spot = AdSpot::query()->create([
+            'position' => 'home_banner1',
+            'body_code' => '<div>v1</div>',
+            'is_active' => true,
+        ]);
+
+        $queries = 0;
+        \Illuminate\Support\Facades\DB::listen(function () use (&$queries) {
+            $queries++;
+        });
+
+        $this->assertSame('<div>v1</div>', app(AdService::class)->body('home_banner1'));
+        $this->assertSame(1, $queries);
+        $this->assertTrue(\Illuminate\Support\Facades\Cache::has(AdService::CACHE_KEY));
+
+        // 模拟下一次请求的新实例：命中跨请求缓存，不再查库
+        $this->assertSame('<div>v1</div>', (new AdService)->body('home_banner1'));
+        $this->assertSame(1, $queries);
+
+        // 模型更新与删除事件同步清理 memo 与底层缓存
+        $spot->update(['body_code' => '<div>v2</div>']);
+        $this->assertFalse(\Illuminate\Support\Facades\Cache::has(AdService::CACHE_KEY));
+        $this->assertSame('<div>v2</div>', (new AdService)->body('home_banner1'));
+
+        $spot->delete();
+        $this->assertFalse(\Illuminate\Support\Facades\Cache::has(AdService::CACHE_KEY));
+        $this->assertSame('', (new AdService)->body('home_banner1'));
+    }
+
+    public function test_ad_service_returns_empty_before_migrations_without_caching_failure(): void
+    {
+        \Illuminate\Support\Facades\Schema::drop('ad_spots');
+        app(AdService::class)->flush();
+
+        $this->assertSame('', app(AdService::class)->body('home_banner1'));
+        $this->assertFalse(\Illuminate\Support\Facades\Cache::has(AdService::CACHE_KEY));
+    }
+
     protected function fakeAds(): void
     {
         $this->app->instance(AdService::class, new class extends AdService
