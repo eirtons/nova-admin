@@ -279,14 +279,24 @@ return [
 
     /*
     |--------------------------------------------------------------------------
-    | 站点运维三件套（站点运维 / 队列任务 / 失败任务）
+    | 计划任务与队列任务页面
     |--------------------------------------------------------------------------
-    | 默认开启；极简站点不需要露出这些菜单时设为 enabled => false。
+    | enabled 为总开关；site_ops / queue_jobs 可单独关闭其中一个页面（例如宿主保留定制页）。
+    | site_ops_widgets / queue_jobs_widgets 为页面顶部统计卡片 Widget 类名列表。
+    | hidden_run_commands 为隐藏「立即执行」按钮的命令名或前缀（如 'queue:work'）。
     | schedule_labels 可按命令名补充中文说明：['sitemap:build' => '重建 XML Sitemap']。
+    | 自定义 Sitemap 重建与删队列前回调可在宿主 ServiceProvider::boot() 调用：
+    |   SiteOpsPage::rebuildSitemapUsing(...) / SiteOpsPage::sitemapSummaryUsing(...)
+    |   QueueJobsPage::beforeDeleting(...)
     */
     'ops_pages' => [
-        'enabled'         => true,
-        'schedule_labels' => [
+        'enabled'             => true,
+        'site_ops'            => true,
+        'queue_jobs'          => true,
+        'site_ops_widgets'    => [],
+        'queue_jobs_widgets'  => [],
+        'hidden_run_commands' => [],
+        'schedule_labels'     => [
             'nova-admin:build-sitemap' => '重建 XML Sitemap',
             'sitemap:build'            => '重建 XML Sitemap',
             'scheduler:heartbeat'      => 'Scheduler 心跳',

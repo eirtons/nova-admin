@@ -6,6 +6,15 @@
 
 ## [未发布]
 
+## [2.15.0] - 2026-12-22
+### 新增
+- `config/nova-admin.php` 的 `ops_pages` 新增向后兼容配置项：`site_ops` / `queue_jobs` 分页开关（默认均 `true`，`enabled=false` 仍整体关闭）、`site_ops_widgets` / `queue_jobs_widgets` 页头卡片配置与 `hidden_run_commands`（按命令名或前缀隐藏「立即执行」按钮）。
+- `SiteOpsPage` 新增静态扩展钩子 `rebuildSitemapUsing()` / `sitemapSummaryUsing()`（兼容 `config:cache`），未注册自定义回调且 `sitemap.enabled=false` 时自动隐藏「重建 Sitemap」按钮。
+- `QueueJobsPage` 新增 `beforeDeleting()` 钩子（单条删除与「清空待执行任务」均触发，供宿主释放关联业务状态），并将 `pendingTable()` / `failedTable()` 调整为 `protected` 便于子类扩展。
+
+### 修复
+- `QueueJobsPage` 失败任务异常搜索改用 `str_replace(['!', '%', '_'], ['!!', '!%', '!_'], $search)` 配合 `ESCAPE '!'`，避免 `%` / `_` / `!` 被误当作 SQL 通配符（同步新增 `escapeLike()` 静态方法与单元测试）。
+
 ## [2.14.1] - 2026-12-22
 ### 变更
 - 将 `SiteOpsPage` 菜单名与页面标题由「站点运维」调整为「计划任务」，与「队列任务」保持命名一致（slug 仍保留 `site-ops`）。

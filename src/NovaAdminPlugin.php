@@ -67,8 +67,12 @@ class NovaAdminPlugin implements Plugin
             $pages[] = SystemLogsPage::class;
         }
         if (config('nova-admin.ops_pages.enabled', true)) {
-            $pages[] = SiteOpsPage::class;
-            $pages[] = QueueJobsPage::class;
+            if (config('nova-admin.ops_pages.site_ops', true)) {
+                $pages[] = SiteOpsPage::class;
+            }
+            if (config('nova-admin.ops_pages.queue_jobs', true)) {
+                $pages[] = QueueJobsPage::class;
+            }
         }
 
         $panel->resources($resources)->pages($pages);

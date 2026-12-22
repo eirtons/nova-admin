@@ -3,6 +3,7 @@
 namespace Inova\NovaAdmin\Filament\Pages;
 
 use BackedEnum;
+use Closure;
 use Filament\Actions\Action;
 use Filament\Actions\Concerns\InteractsWithActions;
 use Filament\Actions\Contracts\HasActions;
@@ -22,7 +23,7 @@ use Inova\NovaAdmin\Services\SitemapService;
 use UnitEnum;
 
 /**
- * 站点运维：定时任务上次运行结果与 scheduler 心跳、手动入队执行、一键清边缘缓存、重建 Sitemap。
+ * 计划任务：定时任务上次运行结果与 scheduler 心跳、手动入队执行、一键清边缘缓存、重建 Sitemap。
  */
 class SiteOpsPage extends Page implements HasActions, HasSchemas, HasTable
 {
@@ -44,6 +45,48 @@ class SiteOpsPage extends Page implements HasActions, HasSchemas, HasTable
 
     protected string $view = 'nova-admin::filament.pages.table';
 
+    /** @var (Closure(): (string|void))|null */
+    protected static ?Closure $rebuildSitemapUsing = null;
+
+    /** @var (Closure(): ?string)|null */
+    protected static ?Closure $sitemapSummaryUsing = null;
+
+    /**
+     * 注册自定义「重建 Sitemap」回调（兼容 sitemap.enabled = false 的分片/静态站点）。
+     *
+     * @param  (Closure(): (string|void))|null  $callback
+     */
+    public static function rebuildSitemapUsing(?Closure $callback): void
+    {
+        self::$rebuildSitemapUsing = $callback;
+    }
+
+    /**
+     * 注册 Sitemap 摘要文案回调，拼接在副标题右侧。
+     *
+     * @param  (Closure(): ?string)|null  $callback
+     */
+    public static function sitemapSummaryUsing(?Closure $callback): void
+    {
+        self::$sitemapSummaryUsing = $callback;
+    }
+
+    public static function shouldShowRebuildSitemap(): bool
+    {
+        return self::$rebuildSitemapUsing !== null || (bool) config('nova-admin.sitemap.enabled', true);
+    }
+
+    public static function isRunHidden(string $command): bool
+    {
+        foreach ((array) config('nova-admin.ops_pages.hidden_run_commands', []) as $pattern) {
+            if ($pattern !== '' && ($command === $pattern || str_starts_with($command, $pattern))) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     public static function getNavigationBadge(): ?string
     {
         return ScheduleMonitor::schedulerAlive() === false ? '停摆' : null;
@@ -52,6 +95,11 @@ class SiteOpsPage extends Page implements HasActions, HasSchemas, HasTable
     public static function getNavigationBadgeColor(): ?string
     {
         return 'danger';
+    }
+
+    protected function getHeaderWidgets(): array
+    {
+        return (array) config('nova-admin.ops_pages.site_ops_widgets', []);
     }
 
     public function getSubheading(): string
@@ -63,7 +111,9 @@ class SiteOpsPage extends Page implements HasActions, HasSchemas, HasTable
             null => 'Scheduler 尚无运行记录（刚部署时正常，5 分钟内出现）',
         };
 
-        return $scheduler;
+        $summary = self::$sitemapSummaryUsing ? trim((string) (self::$sitemapSummaryUsing)()) : '';
+
+        return $summary !== '' ? $scheduler.' ｜ '.$summary : $scheduler;
     }
 
     public function table(Table $table): Table
@@ -87,30 +137,54 @@ class SiteOpsPage extends Page implements HasActions, HasSchemas, HasTable
             ->recordActions([
                 Action::make('run')->label('立即执行')->icon(Heroicon::OutlinedPlay)->requiresConfirmation()
                     ->modalDescription('在队列里执行一次，不影响原定周期')
+                    ->hidden(fn (array $record): bool => self::isRunHidden($record['name']))
                     ->action(function (array $record): void {
                         RunScheduledCommand::dispatch($record['name']);
                         Notification::make()->title("{$record['name']} 已加入队列")->success()->send();
                     }),
             ])
-            ->headerActions([
-                Action::make('purge')->label('清边缘缓存')->icon(Heroicon::OutlinedCloud)->requiresConfirmation()
-                    ->modalDescription('立即清空 Cloudflare 上本站域名的整页缓存')
-                    ->action(function (): void {
-                        $ok = purge_edge_cache('后台计划任务手动清理', now: true);
-                        $ok
-                            ? Notification::make()->title('已清空边缘缓存')->success()->send()
-                            : Notification::make()->title('没有清理')->body(app()->environment('local', 'testing')
-                                ? '当前 APP_ENV='.app()->environment().'，边缘缓存只在生产环境清理。'
-                                : '未配置 CLOUDFLARE_API_TOKEN 或请求失败，见系统日志。')->warning()->send();
-                    }),
-                Action::make('sitemap')->label('重建 Sitemap')->icon(Heroicon::OutlinedMap)
-                    ->action(function (): void {
-                        $svc = app(SitemapService::class);
-                        $svc->forget();
-                        $svc->xml();
-                        Notification::make()->title('Sitemap 已重建')->success()->send();
-                    }),
-            ])
+            ->headerActions($this->siteOpsHeaderActions())
             ->paginated(false);
+    }
+
+    /** @return list<Action> */
+    protected function siteOpsHeaderActions(): array
+    {
+        $actions = [
+            Action::make('purge')->label('清边缘缓存')->icon(Heroicon::OutlinedCloud)->requiresConfirmation()
+                ->modalDescription('立即清空 Cloudflare 上本站域名的整页缓存')
+                ->action(function (): void {
+                    $ok = purge_edge_cache('后台计划任务手动清理', now: true);
+                    $ok
+                        ? Notification::make()->title('已清空边缘缓存')->success()->send()
+                        : Notification::make()->title('没有清理')->body(app()->environment('local', 'testing')
+                            ? '当前 APP_ENV='.app()->environment().'，边缘缓存只在生产环境清理。'
+                            : '未配置 CLOUDFLARE_API_TOKEN 或请求失败，见系统日志。')->warning()->send();
+                }),
+        ];
+
+        if (self::shouldShowRebuildSitemap()) {
+            $actions[] = Action::make('sitemap')->label('重建 Sitemap')->icon(Heroicon::OutlinedMap)
+                ->action(function (): void {
+                    if (self::$rebuildSitemapUsing !== null) {
+                        $result = (self::$rebuildSitemapUsing)();
+                        $body = self::$sitemapSummaryUsing ? (self::$sitemapSummaryUsing)() : null;
+                        Notification::make()
+                            ->title(is_string($result) && $result !== '' ? $result : 'Sitemap 已重建')
+                            ->body($body !== '' ? $body : null)
+                            ->success()
+                            ->send();
+
+                        return;
+                    }
+
+                    $svc = app(SitemapService::class);
+                    $svc->forget();
+                    $svc->xml();
+                    Notification::make()->title('Sitemap 已重建')->success()->send();
+                });
+        }
+
+        return $actions;
     }
 }

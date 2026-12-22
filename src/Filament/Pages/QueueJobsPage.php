@@ -3,6 +3,7 @@
 namespace Inova\NovaAdmin\Filament\Pages;
 
 use BackedEnum;
+use Closure;
 use Filament\Actions\Action;
 use Filament\Actions\BulkAction;
 use Filament\Actions\Concerns\InteractsWithActions;
@@ -52,6 +53,28 @@ class QueueJobsPage extends Page implements HasActions, HasSchemas, HasTable
 
     public string $tab = 'pending';
 
+    /** @var (Closure(iterable<QueuedJob>): void)|null */
+    protected static ?Closure $beforeDeletingUsing = null;
+
+    /**
+     * 注册删除待执行任务前的回调（单条删除与「清空待执行任务」都会触发）。
+     * 典型用途：把被删写稿任务对应的文章/选题从 queued 退回 pending。
+     *
+     * @param  (Closure(iterable<QueuedJob>): void)|null  $callback
+     */
+    public static function beforeDeleting(?Closure $callback): void
+    {
+        self::$beforeDeletingUsing = $callback;
+    }
+
+    /** @param  iterable<QueuedJob>  $jobs */
+    public static function runBeforeDeleting(iterable $jobs): void
+    {
+        if (self::$beforeDeletingUsing !== null) {
+            (self::$beforeDeletingUsing)($jobs);
+        }
+    }
+
     public static function getNavigationBadge(): ?string
     {
         try {
@@ -73,6 +96,11 @@ class QueueJobsPage extends Page implements HasActions, HasSchemas, HasTable
         } catch (\Throwable) {
             return 'gray';
         }
+    }
+
+    protected function getHeaderWidgets(): array
+    {
+        return (array) config('nova-admin.ops_pages.queue_jobs_widgets', []);
     }
 
     public function getPendingCountProperty(): int
@@ -106,7 +134,15 @@ class QueueJobsPage extends Page implements HasActions, HasSchemas, HasTable
             : $this->pendingTable($table);
     }
 
-    private function pendingTable(Table $table): Table
+    /**
+     * 对异常信息做 LIKE 通配符转义（%、_、!），避免搜特殊字符时误匹配。
+     */
+    public static function escapeLike(string $search): string
+    {
+        return '%'.str_replace(['!', '%', '_'], ['!!', '!%', '!_'], $search).'%';
+    }
+
+    protected function pendingTable(Table $table): Table
     {
         return $table
             ->query(QueuedJob::query())
@@ -139,6 +175,7 @@ class QueueJobsPage extends Page implements HasActions, HasSchemas, HasTable
                     ->color('danger')
                     ->requiresConfirmation()
                     ->action(function (QueuedJob $record): void {
+                        self::runBeforeDeleting([$record]);
                         $record->delete();
                         Notification::make()->title('已删除任务')->success()->send();
                     }),
@@ -148,16 +185,25 @@ class QueueJobsPage extends Page implements HasActions, HasSchemas, HasTable
                     ->label('清空待执行任务')
                     ->color('danger')
                     ->requiresConfirmation()
-                    ->modalDescription('删除全部尚未开始执行的任务，正在执行的任务不受影响')
+                    ->modalDescription(self::$beforeDeletingUsing !== null
+                        ? '删除全部尚未开始执行的任务并触发业务释放回调，正在执行的任务不受影响'
+                        : '删除全部尚未开始执行的任务，正在执行的任务不受影响')
                     ->action(function (): void {
-                        $count = QueuedJob::query()->whereNull('reserved_at')->delete();
+                        if (self::$beforeDeletingUsing !== null) {
+                            $jobs = QueuedJob::query()->whereNull('reserved_at')->get();
+                            self::runBeforeDeleting($jobs);
+                            $count = $jobs->count();
+                            QueuedJob::query()->whereKey($jobs->modelKeys())->delete();
+                        } else {
+                            $count = QueuedJob::query()->whereNull('reserved_at')->delete();
+                        }
                         Notification::make()->title("已清空 {$count} 个待执行任务")->success()->send();
                     }),
             ])
             ->emptyStateHeading('队列为空');
     }
 
-    private function failedTable(Table $table): Table
+    protected function failedTable(Table $table): Table
     {
         return $table
             ->query(FailedJob::query())
@@ -166,7 +212,10 @@ class QueueJobsPage extends Page implements HasActions, HasSchemas, HasTable
                 TextColumn::make('id')->label('ID')->sortable(),
                 TextColumn::make('queue')->label('队列')->badge(),
                 TextColumn::make('job_name')->label('任务'),
-                TextColumn::make('exception_summary')->label('异常')->wrap()->searchable(query: fn ($query, string $search) => $query->where('exception', 'like', "%{$search}%")),
+                TextColumn::make('exception_summary')
+                    ->label('异常')
+                    ->wrap()
+                    ->searchable(query: fn ($query, string $search) => $query->whereRaw("exception LIKE ? ESCAPE '!'", [self::escapeLike($search)])),
                 TextColumn::make('failed_at')->label('失败时间')->dateTime('Y-m-d H:i:s')->sortable(),
             ])
             ->filters([
