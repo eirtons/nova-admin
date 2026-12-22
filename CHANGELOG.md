@@ -6,6 +6,10 @@
 
 ## [未发布]
 
+## [2.14.1] - 2026-12-22
+### 变更
+- 将 `SiteOpsPage` 菜单名与页面标题由「站点运维」调整为「计划任务」，与「队列任务」保持命名一致（slug 仍保留 `site-ops`）。
+
 ## [2.14.0] - 2026-12-22
 ### 新增
 - `config/nova-admin.php` 新增 `ops_pages` 配置段：`enabled`（默认 `true`，极简站可设 `false` 隐藏）与 `schedule_labels`（按命令名补充中文说明）。
