@@ -36,9 +36,9 @@ class SiteOpsPage extends Page implements HasActions, HasSchemas, HasTable
 
     protected static ?int $navigationSort = 5;
 
-    protected static ?string $navigationLabel = '站点运维';
+    protected static ?string $navigationLabel = '计划任务';
 
-    protected static ?string $title = '站点运维';
+    protected static ?string $title = '计划任务';
 
     protected static ?string $slug = 'site-ops';
 
@@ -96,7 +96,7 @@ class SiteOpsPage extends Page implements HasActions, HasSchemas, HasTable
                 Action::make('purge')->label('清边缘缓存')->icon(Heroicon::OutlinedCloud)->requiresConfirmation()
                     ->modalDescription('立即清空 Cloudflare 上本站域名的整页缓存')
                     ->action(function (): void {
-                        $ok = purge_edge_cache('后台站点运维手动清理', now: true);
+                        $ok = purge_edge_cache('后台计划任务手动清理', now: true);
                         $ok
                             ? Notification::make()->title('已清空边缘缓存')->success()->send()
                             : Notification::make()->title('没有清理')->body(app()->environment('local', 'testing')

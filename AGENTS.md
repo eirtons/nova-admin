@@ -23,5 +23,5 @@
    - `ensureLivewireAssetsPublished()` 仅镜像 `vendor/livewire/livewire/dist` 到 `public/vendor/livewire`，Filament 资产仍走其自身发布命令；HSTS 统一由 Nginx 下发，禁止在包内重新引入应用层 HSTS 中间件。
 
 5. **联调、发版与验收**
-   - 本地改包通过同级 `../nova-admin-host` 实时联调（或下游 `composer dev:link`），发版时更新 `CHANGELOG.md` 并打 `v*` tag；禁止提交真实 token/测试站点数据。
+   - 本地改包通过同级 `../nova-package-demo` 实时联调（或下游 `composer dev:link`），发版时更新 `CHANGELOG.md` 并打 `v*` tag；禁止提交真实 token/测试站点数据。
    - 交付前必须 `vendor/bin/phpunit` 全绿（不放宽断言）。
