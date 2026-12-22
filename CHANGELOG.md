@@ -6,6 +6,14 @@
 
 ## [未发布]
 
+## [2.14.0] - 2026-12-22
+### 新增
+- `config/nova-admin.php` 新增 `ops_pages` 配置段：`enabled`（默认 `true`，极简站可设 `false` 隐藏）与 `schedule_labels`（按命令名补充中文说明）。
+- 新增 `ScheduleMonitor` 服务并在 `NovaAdminServiceProvider::boot()` 自动监听 Laravel 调度事件记录运行结果、耗时与心跳（正确处理 `runInBackground`）。
+- 新增 `RunScheduledCommand` 队列任务（白名单校验防任意命令注入、`ShouldBeUnique` 防重复入队、带默认值普通属性防反序列化失败）。
+- 新增只读视图模型 `QueuedJob`、`FailedJob` 与通用视图 `table.blade.php`、`queue-jobs.blade.php`。
+- 新增后台「站点运维」（`SiteOpsPage`：Scheduler 心跳、定时任务表与立即执行、清边缘缓存、重建 Sitemap）与「队列任务」（`QueueJobsPage`：合并「待执行 / 执行中」与「失败任务」双 Tab，角标优先显示红色失败数）。
+
 ## [2.13.0] - 2026-12-17
 ### 新增
 - `config/nova-admin.php` 的 `page_cache` 新增向后兼容配置项：`cap_at_end_of_day`（默认 `false`）、`stale_while_revalidate`（默认 `3600`）与 `stale_if_error`（默认 `86400`）。

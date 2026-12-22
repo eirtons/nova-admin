@@ -27,6 +27,7 @@ use Inova\NovaAdmin\Console\Commands\SiteOpsCommand;
 use Inova\NovaAdmin\Services\AdService;
 use Inova\NovaAdmin\Services\EdgeCacheService;
 use Inova\NovaAdmin\Services\PublicTextFileService;
+use Inova\NovaAdmin\Services\ScheduleMonitor;
 use Inova\NovaAdmin\Services\SiteConfigService;
 use Inova\NovaAdmin\Services\SitemapService;
 use Inova\NovaAdmin\View\Components\AdBody;
@@ -131,6 +132,7 @@ class NovaAdminServiceProvider extends ServiceProvider
         $this->registerMiddleware();
         $this->flushEdgeCacheWhenDone();
         $this->registerViewComposers();
+        ScheduleMonitor::listen();
 
         $this->registerRoutes();
         $this->registerPublishing();

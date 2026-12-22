@@ -9,7 +9,9 @@ use Filament\View\PanelsRenderHook;
 use Illuminate\Support\HtmlString;
 use Inova\NovaAdmin\Filament\Pages\AdsTxtPage;
 use Inova\NovaAdmin\Filament\Pages\Auth\Login;
+use Inova\NovaAdmin\Filament\Pages\QueueJobsPage;
 use Inova\NovaAdmin\Filament\Pages\RobotsTxtPage;
+use Inova\NovaAdmin\Filament\Pages\SiteOpsPage;
 use Inova\NovaAdmin\Filament\Pages\SiteSettingsPage;
 use Inova\NovaAdmin\Filament\Pages\StaticPagesPage;
 use Inova\NovaAdmin\Filament\Pages\SystemLogsPage;
@@ -63,6 +65,10 @@ class NovaAdminPlugin implements Plugin
         }
         if (config('nova-admin.logs.enabled', true)) {
             $pages[] = SystemLogsPage::class;
+        }
+        if (config('nova-admin.ops_pages.enabled', true)) {
+            $pages[] = SiteOpsPage::class;
+            $pages[] = QueueJobsPage::class;
         }
 
         $panel->resources($resources)->pages($pages);
