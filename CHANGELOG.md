@@ -6,6 +6,10 @@
 
 ## [未发布]
 
+## [2.15.1] - 2026-12-23
+### 修复
+- `StaticPage::plainText()` 在 `<br>` 及块级闭合标签（`</p>`、`</h[1-6]>`、`</li>`、`</div>`、`</blockquote>`、`</tr>`、`</td>`、`</th>`）处补空格后再去标签，避免留空 `meta_description` 自动截取时发生跨段文字粘连，并在 `leadingH1Text()` 同步折叠多余空白。
+
 ## [2.15.0] - 2026-12-22
 ### 新增
 - `config/nova-admin.php` 的 `ops_pages` 新增向后兼容配置项：`site_ops` / `queue_jobs` 分页开关（默认均 `true`，`enabled=false` 仍整体关闭）、`site_ops_widgets` / `queue_jobs_widgets` 页头卡片配置与 `hidden_run_commands`（按命令名或前缀隐藏「立即执行」按钮）。

@@ -72,6 +72,22 @@ class StaticPageTest extends TestCase
         $this->assertSame('We publish EV data for everyone.', $page->meta_description);
     }
 
+    public function test_derived_meta_description_and_h1_keep_spaces_across_block_tags(): void
+    {
+        $page = StaticPage::create([
+            'slug' => 'privacy-policy',
+            'title' => 'Privacy Policy',
+            'content' => '<h1>Privacy<br>Policy</h1><p>Your rights regarding that information.</p><h2>Information We Collect</h2><p>We collect minimal data.</p>',
+            'is_active' => true,
+        ]);
+
+        $this->assertSame('Privacy Policy', $page->title);
+        $this->assertSame(
+            'Your rights regarding that information. Information We Collect We collect minimal data.',
+            $page->meta_description,
+        );
+    }
+
     public function test_explicit_meta_description_is_kept(): void
     {
         $page = StaticPage::create([

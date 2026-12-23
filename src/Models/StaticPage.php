@@ -95,16 +95,18 @@ class StaticPage extends Model implements HasRichContent
     protected static function leadingH1Text(string $content): string
     {
         if (preg_match('/^\s*<h1[^>]*>(.*?)<\/h1>/is', $content, $m)) {
-            return trim(static::plainText($m[1]));
+            return trim((string) preg_replace('/\s+/', ' ', static::plainText($m[1])));
         }
 
         return '';
     }
 
-    /** HTML 片段转纯文本（去标签 + 解码实体）。 */
+    /** HTML 片段转纯文本（块级边界与换行补空格后去标签并解码实体）。 */
     protected static function plainText(string $html): string
     {
-        return html_entity_decode(strip_tags($html), ENT_QUOTES | ENT_HTML5, 'UTF-8');
+        $spaced = preg_replace('/<br\s*\/?>|<\/(?:p|h[1-6]|li|div|blockquote|tr|td|th)>/i', ' ', $html);
+
+        return html_entity_decode(strip_tags((string) $spaced), ENT_QUOTES | ENT_HTML5, 'UTF-8');
     }
 
     protected function setUpRichContent(): void
