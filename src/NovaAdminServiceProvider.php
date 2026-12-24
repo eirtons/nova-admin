@@ -12,6 +12,7 @@ use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\View;
 use Illuminate\Support\ServiceProvider;
 use Illuminate\Support\ViewErrorBag;
+use Inova\NovaAdmin\Http\Middleware\AdPerformanceHints;
 use Inova\NovaAdmin\Http\Middleware\CacheablePage;
 use Inova\NovaAdmin\Models\StaticPage;
 use Inova\NovaAdmin\Console\Commands\BuildSitemapCommand;
@@ -181,6 +182,7 @@ class NovaAdminServiceProvider extends ServiceProvider
         $this->app->make(Router::class)->middlewareGroup('nova.public', [
             SubstituteBindings::class,
             CacheablePage::class,
+            AdPerformanceHints::class,
         ]);
 
     }
