@@ -76,6 +76,21 @@ class SiteOpsPage extends Page implements HasActions, HasSchemas, HasTable
         return self::$rebuildSitemapUsing !== null || (bool) config('nova-admin.sitemap.enabled', true);
     }
 
+    /** 执行已注册的 Sitemap 重建回调或包内 SitemapService，供计划任务与 URL 治理共用。 */
+    public static function runRebuildSitemap(): string
+    {
+        if (self::$rebuildSitemapUsing !== null) {
+            $result = (self::$rebuildSitemapUsing)();
+
+            return is_string($result) && $result !== '' ? $result : 'Sitemap 已重建';
+        }
+
+        $svc = app(SitemapService::class);
+        $count = $svc->rebuild();
+
+        return "Sitemap 已重建（{$count} 个 URL）";
+    }
+
     public static function isRunHidden(string $command): bool
     {
         foreach ((array) config('nova-admin.ops_pages.hidden_run_commands', []) as $pattern) {
@@ -166,22 +181,13 @@ class SiteOpsPage extends Page implements HasActions, HasSchemas, HasTable
         if (self::shouldShowRebuildSitemap()) {
             $actions[] = Action::make('sitemap')->label('重建 Sitemap')->icon(Heroicon::OutlinedMap)
                 ->action(function (): void {
-                    if (self::$rebuildSitemapUsing !== null) {
-                        $result = (self::$rebuildSitemapUsing)();
-                        $body = self::$sitemapSummaryUsing ? (self::$sitemapSummaryUsing)() : null;
-                        Notification::make()
-                            ->title(is_string($result) && $result !== '' ? $result : 'Sitemap 已重建')
-                            ->body($body !== '' ? $body : null)
-                            ->success()
-                            ->send();
-
-                        return;
-                    }
-
-                    $svc = app(SitemapService::class);
-                    $svc->forget();
-                    $svc->xml();
-                    Notification::make()->title('Sitemap 已重建')->success()->send();
+                    $title = self::runRebuildSitemap();
+                    $body = self::$sitemapSummaryUsing ? (self::$sitemapSummaryUsing)() : null;
+                    Notification::make()
+                        ->title($title)
+                        ->body(is_string($body) && $body !== '' ? $body : null)
+                        ->success()
+                        ->send();
                 });
         }
 

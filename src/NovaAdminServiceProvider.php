@@ -3,6 +3,7 @@
 namespace Inova\NovaAdmin;
 
 use Illuminate\Contracts\Foundation\CachesConfiguration;
+use Illuminate\Contracts\Http\Kernel as HttpKernel;
 use Illuminate\Http\Middleware\TrustProxies;
 use Illuminate\Routing\Middleware\SubstituteBindings;
 use Illuminate\Routing\Router;
@@ -14,6 +15,7 @@ use Illuminate\Support\ServiceProvider;
 use Illuminate\Support\ViewErrorBag;
 use Inova\NovaAdmin\Http\Middleware\AdPerformanceHints;
 use Inova\NovaAdmin\Http\Middleware\CacheablePage;
+use Inova\NovaAdmin\Http\Middleware\HandleUrlRules;
 use Inova\NovaAdmin\Models\StaticPage;
 use Inova\NovaAdmin\Console\Commands\BuildSitemapCommand;
 use Inova\NovaAdmin\Console\Commands\ClearCacheCommand;
@@ -25,12 +27,15 @@ use Inova\NovaAdmin\Console\Commands\InstallCommand;
 use Inova\NovaAdmin\Console\Commands\PurgeEdgeCacheCommand;
 use Inova\NovaAdmin\Console\Commands\SeedAdSpotsCommand;
 use Inova\NovaAdmin\Console\Commands\SiteOpsCommand;
+use Inova\NovaAdmin\Console\Commands\UrlGovernCommand;
 use Inova\NovaAdmin\Services\AdService;
 use Inova\NovaAdmin\Services\EdgeCacheService;
 use Inova\NovaAdmin\Services\PublicTextFileService;
 use Inova\NovaAdmin\Services\ScheduleMonitor;
 use Inova\NovaAdmin\Services\SiteConfigService;
 use Inova\NovaAdmin\Services\SitemapService;
+use Inova\NovaAdmin\Services\UrlGovernanceService;
+use Inova\NovaAdmin\Services\UrlRuleImportParser;
 use Inova\NovaAdmin\View\Components\AdBody;
 use Inova\NovaAdmin\View\Components\AdHead;
 use Inova\NovaAdmin\View\Components\AdLayoutBody;
@@ -50,6 +55,8 @@ class NovaAdminServiceProvider extends ServiceProvider
         $this->app->singleton(PublicTextFileService::class);
         $this->app->singleton(SitemapService::class);
         $this->app->singleton(EdgeCacheService::class);
+        $this->app->singleton(UrlRuleImportParser::class);
+        $this->app->singleton(UrlGovernanceService::class);
     }
 
     /**
@@ -150,6 +157,7 @@ class NovaAdminServiceProvider extends ServiceProvider
                 DoctorCommand::class,
                 ExportSitePresetsCommand::class,
                 SiteOpsCommand::class,
+                UrlGovernCommand::class,
             ]);
 
             $this->ensureLivewireAssetsPublished();
@@ -185,6 +193,12 @@ class NovaAdminServiceProvider extends ServiceProvider
             AdPerformanceHints::class,
         ]);
 
+        if (config('nova-admin.url_governance.enabled', true) && $this->app->bound(HttpKernel::class)) {
+            $kernel = $this->app->make(HttpKernel::class);
+            if (method_exists($kernel, 'prependMiddleware')) {
+                $kernel->prependMiddleware(HandleUrlRules::class);
+            }
+        }
     }
 
     /**

@@ -112,7 +112,7 @@ return [
     | global_head 不受影响。法务页与错误页投放踩 AdSense 政策线，收益也约等于零。
     | 错误页走 errors:: 命名空间（Laravel 的 renderHttpException 如此解析）。
     */
-    'ad_disabled_views' => ['pages.show', 'errors::404'],
+    'ad_disabled_views' => ['pages.show', 'errors::404', 'errors::410', 'nova-admin::errors.410'],
 
     /*
     |--------------------------------------------------------------------------
@@ -286,6 +286,22 @@ return [
         'urls'        => [
             ['loc' => '/', 'changefreq' => 'daily', 'priority' => '1.0'],
         ],
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | URL 治理（301 合并 / 410 下线 / Sitemap / Cloudflare 联动）
+    |--------------------------------------------------------------------------
+    | 单表 url_rules 统一维护 301 与 410，全局中间件在路由前 O(1) 缓存拦截。
+    | 宿主站可通过 UrlGovernance::registerEloquent(...) 声明自有内容表（articles / games / tools 等），
+    | 无需改动后台页面即可联动下线旧内容并清理保留正文内链。
+    */
+    'url_governance' => [
+        'enabled'           => true,
+        'trailing_slash'    => false,
+        'cache_key'         => 'nova_admin:url_rules',
+        'error_410_view'    => 'nova-admin::errors.410',
+        'excluded_prefixes' => ['admin', 'livewire', 'vendor', 'build', 'storage', 'images', 'up'],
     ],
 
     /*

@@ -6,6 +6,11 @@
 
 ## [未发布]
 
+## [2.16.0] - 2026-12-24
+### 新增
+- 新增 `AdPerformanceHints` 前台中间件（默认挂入 `nova.public` 组，由 `config/nova-admin.php` 的 `ad_performance_hints.enabled` 控制）：仅当 200 HTML `<head>` 真实包含白名单广告脚本时，自动注入入口域与必经二级域 `preconnect`（合计 ≤2 个）、Google 广告入口总脚本（`gpt.js` / `adsbygoogle.js`）带镜像 `crossorigin` 的 `preload as=script` 及 RFC 8288 `Link` 头（Cloudflare 103 Early Hints），无广告页零输出且对已有标签与 `Link` 头严格去重。
+- 新增 `UrlGovernance` URL 治理体系（`url_rules` 迁移、`HandleUrlRules` 全局 301/410 拦截中间件、`410` 零依赖错误页、`UrlRuleResource` 后台页面、`url:govern` 命令、`RecordsGoneOnDelete` Trait 与 `UrlGovernance` Facade，配置段 `url_governance`）：支持单表统一维护 301 合并与 410 下线、联动宿主内容表及正文内链清理、Cloudflare 缓存清理与 `SiteOpsPage::runRebuildSitemap()` 公共重建入口。
+
 ## [2.15.1] - 2026-12-23
 ### 修复
 - `StaticPage::plainText()` 在 `<br>` 及块级闭合标签（`</p>`、`</h[1-6]>`、`</li>`、`</div>`、`</blockquote>`、`</tr>`、`</td>`、`</th>`）处补空格后再去标签，避免留空 `meta_description` 自动截取时发生跨段文字粘连，并在 `leadingH1Text()` 同步折叠多余空白。

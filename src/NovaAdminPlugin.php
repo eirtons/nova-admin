@@ -16,6 +16,7 @@ use Inova\NovaAdmin\Filament\Pages\SiteSettingsPage;
 use Inova\NovaAdmin\Filament\Pages\StaticPagesPage;
 use Inova\NovaAdmin\Filament\Pages\SystemLogsPage;
 use Inova\NovaAdmin\Filament\Resources\AdSpotResource;
+use Inova\NovaAdmin\Filament\Resources\UrlRuleResource;
 use Inova\NovaAdmin\Http\Middleware\SetAdminLocale;
 
 class NovaAdminPlugin implements Plugin
@@ -51,6 +52,9 @@ class NovaAdminPlugin implements Plugin
     public function register(Panel $panel): void
     {
         $resources = [AdSpotResource::class];
+        if (config('nova-admin.url_governance.enabled', true)) {
+            $resources[] = UrlRuleResource::class;
+        }
 
         $pages = [SiteSettingsPage::class];
 
