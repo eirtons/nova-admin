@@ -7,13 +7,14 @@ use Illuminate\Http\Request;
 use Symfony\Component\HttpFoundation\Response;
 
 /**
- * 前台公开页广告加载加速中间件（挂入 nova.public 组，全部下游站点升级包即自动受益）：
- * 仅当当前 200 HTML 页面的 <head> 真实渲染了白名单广告网络 <script> 时：
- * 1. 自动在 <head> 与 HTTP Link（Cloudflare 103 Early Hints）中输出对应入口域及必经二级隐藏域的
- *    preconnect（合计最多 2 个），提前完成 DNS+TCP+TLS 握手；
- * 2. 为首个 Google 广告入口总脚本（gpt.js / adsbygoogle.js）输出带精确镜像 crossorigin 的
- *    preload as=script，跳过大段内联样式与 JSON-LD 提前下载且零重复下载；
- * 3. 无广告或关闭广告页 0 输出；已有同名 preconnect / preload / Link 头时严格去重不覆盖。
+ * 前台公开页性能加速中间件（挂入 nova.public 组，全部下游站点升级包即自动受益）：
+ * 1. 同源关键资源 103 Early Hints（same_origin_early_hints=true）：自动从 200 HTML 的 <head>
+ *    提取同源关键 CSS（排除 print、/vendor/、/filament/）与 LCP 图片 preload，按同源优先顺序
+ *    输出 RFC 8288 HTTP Link 响应头（Cloudflare 103 Early Hints）；
+ * 2. 广告条件加速：仅当 <head> 真实渲染白名单广告网络 <script> 时，自动在 <head> 与 Link 头中
+ *    补齐入口域与必经二级隐藏域 preconnect（合计 ≤2 个）及首个 Google 入口总脚本
+ *    （gpt.js / adsbygoogle.js）带精确镜像 crossorigin 的 preload as=script；
+ * 3. 无广告或关闭广告页 0 广告输出；已有同名 preconnect / preload / Link 头时严格去重不覆盖。
  */
 class AdPerformanceHints
 {
@@ -71,22 +72,125 @@ class AdPerformanceHints
 
         $headRaw = substr($content, 0, $headEnd);
         $head = (string) preg_replace('#<noscript\b[^>]*>.*?</noscript>#is', '', $headRaw);
+
+        $sameOriginLinks = config('nova-admin.ad_performance_hints.same_origin_early_hints', true)
+            ? $this->extractSameOriginEarlyHintLinks($head, $this->allowedHosts($request))
+            : [];
+
         $hints = $this->extractAdHints($head);
         $origins = $hints['origins'];
         $preloadScript = $hints['preload_script'];
 
-        if ($origins === [] && $preloadScript === null) {
-            return $response;
+        if ($origins !== [] || $preloadScript !== null) {
+            $updated = $this->injectHeadTags($content, $headEnd, $origins, $preloadScript);
+            if ($updated !== $content) {
+                $response->setContent($updated);
+            }
         }
 
-        $updated = $this->injectHeadTags($content, $headEnd, $origins, $preloadScript);
-        if ($updated !== $content) {
-            $response->setContent($updated);
+        if ($sameOriginLinks !== [] || $origins !== [] || $preloadScript !== null) {
+            $this->mergeUniqueLinkHeaders($response, $sameOriginLinks, $origins, $preloadScript);
         }
-
-        $this->appendUniqueLinkHeaders($response, $origins, $preloadScript);
 
         return $response;
+    }
+
+    /**
+     * 提取同源关键 CSS（排除 print / /vendor/ / /filament/）与同源 LCP 图片 preload。
+     * LCP 图片排在同源样式之前，确保首图与关键样式优先获得 103 Early Hints 通道。
+     *
+     * @param  list<string>  $allowedHosts
+     * @return list<string>
+     */
+    private function extractSameOriginEarlyHintLinks(string $head, array $allowedHosts): array
+    {
+        if (! preg_match_all('/<link\b[^>]*>/i', $head, $matches)) {
+            return [];
+        }
+
+        $maxStyles = max(0, (int) config('nova-admin.ad_performance_hints.max_early_hint_styles', 4));
+        $imageHeaders = [];
+        $styleHeaders = [];
+        $seen = [];
+
+        foreach ($matches[0] as $tag) {
+            $attrs = $this->parseAttributes($tag);
+            $rel = strtolower($attrs['rel'] ?? '');
+            $hrefRaw = $attrs['href'] ?? '';
+
+            if ($rel === '' || $hrefRaw === '') {
+                continue;
+            }
+
+            if ($rel === 'stylesheet') {
+                if (count($styleHeaders) >= $maxStyles || strtolower($attrs['media'] ?? '') === 'print') {
+                    continue;
+                }
+
+                $href = $this->toSameOriginRelativePath($hrefRaw, $allowedHosts);
+                if ($href === null) {
+                    continue;
+                }
+
+                $path = strtolower((string) parse_url($href, PHP_URL_PATH));
+                if (
+                    ! str_ends_with($path, '.css')
+                    || str_starts_with($path, '/vendor/')
+                    || str_starts_with($path, '/filament/')
+                    || str_contains($path, '/filament/')
+                ) {
+                    continue;
+                }
+
+                $dedupKey = 'style:'.$href;
+                if (isset($seen[$dedupKey])) {
+                    continue;
+                }
+                $seen[$dedupKey] = true;
+                $styleHeaders[] = "<{$href}>; rel=preload; as=style";
+
+                continue;
+            }
+
+            if ($rel === 'preload' && strtolower($attrs['as'] ?? '') === 'image') {
+                $href = $this->toSameOriginRelativePath($hrefRaw, $allowedHosts);
+                if ($href === null) {
+                    continue;
+                }
+
+                $dedupKey = 'image:'.$href;
+                if (isset($seen[$dedupKey])) {
+                    continue;
+                }
+
+                $parts = ["<{$href}>", 'rel=preload', 'as=image'];
+
+                if (isset($attrs['imagesrcset']) && $attrs['imagesrcset'] !== '') {
+                    $normalizedSrcset = $this->normalizeSameOriginSrcset($attrs['imagesrcset'], $allowedHosts);
+                    if ($normalizedSrcset === null) {
+                        continue;
+                    }
+                    $parts[] = 'imagesrcset="'.$normalizedSrcset.'"';
+                }
+
+                if (isset($attrs['imagesizes']) && $attrs['imagesizes'] !== '') {
+                    $safeSizes = str_replace('"', '', $attrs['imagesizes']);
+                    if ($safeSizes !== '') {
+                        $parts[] = 'imagesizes="'.$safeSizes.'"';
+                    }
+                }
+
+                $priority = strtolower($attrs['fetchpriority'] ?? '');
+                if (in_array($priority, ['high', 'low', 'auto'], true)) {
+                    $parts[] = 'fetchpriority='.$priority;
+                }
+
+                $seen[$dedupKey] = true;
+                $imageHeaders[] = implode('; ', $parts);
+            }
+        }
+
+        return array_merge($imageHeaders, $styleHeaders);
     }
 
     /**
@@ -206,36 +310,123 @@ class AdPerformanceHints
     }
 
     /**
-     * 向已有 Link 响应头去重追加广告预连与脚本预加载条目，不覆盖宿主已输出的关键 CSS/LCP preload。
+     * 按「同源关键资源 → 宿主既有 Link 头 → 广告预连与脚本预载」顺序去重合并 Link 响应头。
      *
+     * @param  list<string>  $sameOriginLinks
      * @param  list<string>  $origins
      * @param  array{src: string, crossorigin: ?string}|null  $preloadScript
      */
-    private function appendUniqueLinkHeaders(Response $response, array $origins, ?array $preloadScript): void
-    {
-        $existing = implode("\n", array_map('strval', $response->headers->all('link')));
-        $toAdd = [];
+    private function mergeUniqueLinkHeaders(
+        Response $response,
+        array $sameOriginLinks,
+        array $origins,
+        ?array $preloadScript,
+    ): void {
+        $existingLines = array_values(array_filter(
+            array_map('strval', $response->headers->all('link')),
+            static fn (string $line): bool => $line !== ''
+        ));
+        $existingBlob = implode("\n", $existingLines);
+
+        $toPrepend = [];
+        foreach ($sameOriginLinks as $entry) {
+            if (preg_match('/^<([^>]+)>/', $entry, $m) === 1 && str_contains($existingBlob, '<'.$m[1].'>')) {
+                continue;
+            }
+            $toPrepend[] = $entry;
+        }
+
+        $combinedBlob = implode("\n", array_merge($toPrepend, $existingLines));
+        $toAppend = [];
 
         foreach ($origins as $origin) {
-            $header = "<{$origin}>; rel=preconnect; crossorigin";
-            if (! str_contains($existing, "<{$origin}>")) {
-                $toAdd[] = $header;
+            if (! str_contains($combinedBlob, "<{$origin}>")) {
+                $toAppend[] = "<{$origin}>; rel=preconnect; crossorigin";
             }
         }
 
-        if ($preloadScript !== null && ! str_contains($existing, "<{$preloadScript['src']}>")) {
+        if ($preloadScript !== null && ! str_contains($combinedBlob, "<{$preloadScript['src']}>")) {
             $link = "<{$preloadScript['src']}>; rel=preload; as=script";
             if ($preloadScript['crossorigin'] !== null) {
                 $link .= $preloadScript['crossorigin'] === 'use-credentials'
                     ? '; crossorigin=use-credentials'
                     : '; crossorigin';
             }
-            $toAdd[] = $link;
+            $toAppend[] = $link;
         }
 
-        if ($toAdd !== []) {
-            $response->headers->set('Link', $toAdd, false);
+        $merged = array_merge($toPrepend, $existingLines, $toAppend);
+        if ($merged !== $existingLines) {
+            $response->headers->set('Link', $merged, true);
         }
+    }
+
+    /**
+     * @param  list<string>  $allowedHosts
+     */
+    private function toSameOriginRelativePath(string $url, array $allowedHosts): ?string
+    {
+        $url = trim($url);
+        if ($url === '' || preg_match('/[\r\n<>]/', $url) === 1) {
+            return null;
+        }
+
+        if (str_starts_with($url, '/') && ! str_starts_with($url, '//')) {
+            return $url;
+        }
+
+        $parts = parse_url($url);
+        $host = strtolower((string) ($parts['host'] ?? ''));
+        if ($host === '' || ! in_array($host, $allowedHosts, true)) {
+            return null;
+        }
+
+        $path = $parts['path'] ?? '/';
+        if (! str_starts_with($path, '/')) {
+            $path = '/'.$path;
+        }
+
+        return isset($parts['query']) && $parts['query'] !== ''
+            ? $path.'?'.$parts['query']
+            : $path;
+    }
+
+    /**
+     * @param  list<string>  $allowedHosts
+     */
+    private function normalizeSameOriginSrcset(string $srcset, array $allowedHosts): ?string
+    {
+        $normalized = [];
+        foreach (explode(',', $srcset) as $entry) {
+            $entry = trim($entry);
+            if ($entry === '') {
+                continue;
+            }
+
+            $tokens = preg_split('/\s+/', $entry, 2);
+            $url = $tokens[0] ?? '';
+            $descriptor = isset($tokens[1]) ? trim($tokens[1]) : '';
+            $rel = $this->toSameOriginRelativePath($url, $allowedHosts);
+            if ($rel === null || str_contains($rel, '"')) {
+                return null;
+            }
+
+            $normalized[] = $descriptor !== '' ? $rel.' '.$descriptor : $rel;
+        }
+
+        return $normalized !== [] ? implode(', ', $normalized) : null;
+    }
+
+    /** @return list<string> */
+    private function allowedHosts(Request $request): array
+    {
+        $hosts = [strtolower($request->getHost())];
+        $appHost = strtolower((string) parse_url((string) config('app.url'), PHP_URL_HOST));
+        if ($appHost !== '' && ! in_array($appHost, $hosts, true)) {
+            $hosts[] = $appHost;
+        }
+
+        return array_values(array_filter($hosts));
     }
 
     /** @return array<string, string> */

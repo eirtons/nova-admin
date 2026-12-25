@@ -44,6 +44,18 @@ class CacheablePage
             return $response;
         }
 
+        // 按路由名对带非空查询参数的请求收紧缓存（如 /search?q=... 防止随机词污染 CDN）
+        $routeName = $request->route()?->getName();
+        $shortRules = (array) config('nova-admin.page_cache.query_short_cache', []);
+        if (is_string($routeName) && isset($shortRules[$routeName]) && is_array($shortRules[$routeName])) {
+            $rule = $shortRules[$routeName];
+            $param = (string) ($rule['param'] ?? 'q');
+            if ($param !== '' && trim((string) $request->query($param, '')) !== '') {
+                $ttl = max(0, (int) ($rule['max_age'] ?? 60));
+                $cdnTtl = max(0, (int) ($rule['s_maxage'] ?? 300));
+            }
+        }
+
         // 仅在显式开启时按自然日午夜封顶；默认关闭，避免全站边缘缓存在 00:00 同时失效引发回源雪崩。
         if ((bool) config('nova-admin.page_cache.cap_at_end_of_day', false)) {
             // 留 5 分钟下限，避免临近午夜时 TTL 掉到几秒。

@@ -16,6 +16,7 @@ use Illuminate\Support\ViewErrorBag;
 use Inova\NovaAdmin\Http\Middleware\AdPerformanceHints;
 use Inova\NovaAdmin\Http\Middleware\CacheablePage;
 use Inova\NovaAdmin\Http\Middleware\HandleUrlRules;
+use Inova\NovaAdmin\Http\Middleware\NoIndexOutsideProduction;
 use Inova\NovaAdmin\Models\StaticPage;
 use Inova\NovaAdmin\Console\Commands\BuildSitemapCommand;
 use Inova\NovaAdmin\Console\Commands\ClearCacheCommand;
@@ -190,6 +191,7 @@ class NovaAdminServiceProvider extends ServiceProvider
         $this->app->make(Router::class)->middlewareGroup('nova.public', [
             SubstituteBindings::class,
             CacheablePage::class,
+            NoIndexOutsideProduction::class,
             AdPerformanceHints::class,
         ]);
 
@@ -333,8 +335,8 @@ class NovaAdminServiceProvider extends ServiceProvider
         // 带 Set-Cookie 的响应 Cloudflare 一律拒绝缓存。
         // 若项目把该视图换成了含表单的模板，用 static_pages.frontend.cacheable=false 退回 web 组。
         $middleware = config('nova-admin.static_pages.frontend.cacheable', true)
-            ? [CacheablePage::class]
-            : ['web'];
+            ? [CacheablePage::class, NoIndexOutsideProduction::class]
+            : ['web', NoIndexOutsideProduction::class];
 
         $routeName = (string) config('nova-admin.static_pages.frontend.route_name', 'pages.show');
 

@@ -76,4 +76,23 @@ class CacheablePageTest extends TestCase
         $this->assertFalse($disabled->headers->hasCacheControlDirective('stale-while-revalidate'));
         $this->assertFalse($disabled->headers->hasCacheControlDirective('stale-if-error'));
     }
+
+    public function test_query_short_cache_tightens_ttl_only_when_param_is_present(): void
+    {
+        config([
+            'nova-admin.page_cache.query_short_cache' => [
+                'search.probe' => ['param' => 'q', 'max_age' => 60, 's_maxage' => 300],
+            ],
+        ]);
+
+        Route::middleware('nova.public')->get('/search-probe', fn () => 'ok')->name('search.probe');
+
+        $withQuery = $this->get('/search-probe?q=laravel')->assertOk();
+        $this->assertSame('60', $withQuery->headers->getCacheControlDirective('max-age'));
+        $this->assertSame('300', $withQuery->headers->getCacheControlDirective('s-maxage'));
+
+        $emptyQuery = $this->get('/search-probe?q=%20%20')->assertOk();
+        $this->assertSame('3600', $emptyQuery->headers->getCacheControlDirective('max-age'));
+        $this->assertSame('86400', $emptyQuery->headers->getCacheControlDirective('s-maxage'));
+    }
 }

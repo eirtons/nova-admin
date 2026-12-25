@@ -96,4 +96,69 @@ class AdPerformanceHintsTest extends TestCase
         $this->assertStringNotContainsString('rel="preconnect"', $disabled->getContent());
         $this->assertEmpty($disabled->headers->all('link'));
     }
+
+    public function test_emits_same_origin_critical_css_and_lcp_image_early_hints_before_ad_hints(): void
+    {
+        Route::middleware('nova.public')->get('/early-hints-page', function () {
+            return response(
+                '<!doctype html><html><head>'
+                .'<link rel="preload" as="image" href="http://localhost/articles/1/hero.webp" '
+                .'imagesrcset="http://localhost/articles/1/hero-sm.webp 320w, http://localhost/articles/1/hero.webp 800w" '
+                .'imagesizes="(max-width: 767px) 100vw, 800px" fetchpriority="high">'
+                .'<link rel="preload" as="image" href="https://external.example.com/offsite.webp">'
+                .'<link rel="stylesheet" href="http://localhost/build/assets/app.css">'
+                .'<link rel="stylesheet" href="/themes/solar/theme.css?v=2">'
+                .'<link rel="stylesheet" href="/css/print.css" media="print">'
+                .'<link rel="stylesheet" href="/vendor/filament/app.css">'
+                .'<link rel="stylesheet" href="https://cdn.example.com/third.css">'
+                .'<script async src="https://securepubads.g.doubleclick.net/tag/js/gpt.js" crossorigin="anonymous"></script>'
+                .'</head><body>ok</body></html>',
+                200,
+                ['Content-Type' => 'text/html; charset=UTF-8']
+            );
+        });
+
+        $res = $this->get('/early-hints-page')->assertOk();
+        $links = implode("\n", $res->headers->all('link'));
+
+        $this->assertStringContainsString(
+            '</articles/1/hero.webp>; rel=preload; as=image; imagesrcset="/articles/1/hero-sm.webp 320w, /articles/1/hero.webp 800w"; imagesizes="(max-width: 767px) 100vw, 800px"; fetchpriority=high',
+            $links
+        );
+        $this->assertStringContainsString('</build/assets/app.css>; rel=preload; as=style', $links);
+        $this->assertStringContainsString('</themes/solar/theme.css?v=2>; rel=preload; as=style', $links);
+        $this->assertStringNotContainsString('print.css', $links);
+        $this->assertStringNotContainsString('/vendor/filament/app.css', $links);
+        $this->assertStringNotContainsString('cdn.example.com', $links);
+        $this->assertStringNotContainsString('external.example.com', $links);
+
+        // LCP 首图与同源 CSS 必须排在广告域 preconnect 之前
+        $this->assertLessThan(strpos($links, '</build/assets/app.css>'), strpos($links, '</articles/1/hero.webp>'));
+        $this->assertLessThan(strpos($links, '<https://securepubads.g.doubleclick.net>'), strpos($links, '</themes/solar/theme.css?v=2>'));
+    }
+
+    public function test_same_origin_early_hints_respect_style_cap_and_disable_switch(): void
+    {
+        config(['nova-admin.ad_performance_hints.max_early_hint_styles' => 2]);
+
+        Route::middleware('nova.public')->get('/many-styles', function () {
+            return response(
+                '<!doctype html><html><head>'
+                .'<link rel="stylesheet" href="/css/a.css">'
+                .'<link rel="stylesheet" href="/css/b.css">'
+                .'<link rel="stylesheet" href="/css/c.css">'
+                .'</head><body>ok</body></html>',
+                200,
+                ['Content-Type' => 'text/html; charset=UTF-8']
+            );
+        });
+
+        $capped = implode("\n", $this->get('/many-styles')->assertOk()->headers->all('link'));
+        $this->assertStringContainsString('</css/a.css>', $capped);
+        $this->assertStringContainsString('</css/b.css>', $capped);
+        $this->assertStringNotContainsString('</css/c.css>', $capped);
+
+        config(['nova-admin.ad_performance_hints.same_origin_early_hints' => false]);
+        $this->assertEmpty($this->get('/many-styles')->assertOk()->headers->all('link'));
+    }
 }

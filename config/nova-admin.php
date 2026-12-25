@@ -116,13 +116,41 @@ return [
 
     /*
     |--------------------------------------------------------------------------
-    | 广告加载加速（条件 preconnect + 入口脚本 preload + 103 Early Hints）
+    | 广告位包装样式（ad-slot.blade.php）
     |--------------------------------------------------------------------------
-    | 挂在 nova.public 中间件组上，仅当页面 <head> 真实输出白名单广告脚本时自动补齐
-    | 入口域与必经二级域 preconnect（≤2 个）及 gpt.js / adsbygoogle.js preload。
+    | 保留 class="ad" 并附加 data-ad-position="{position}"，便于按位定制样式与防 CLS 预留高度。
+    | min_height 支持全局字符串（如 '250px'）或按位映射数组（如 ['home_banner1' => '250px']）。
+    */
+    'ad_slot' => [
+        'margin'     => '10px auto',
+        'min_height' => null,
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | 前台性能加速（同源 103 Early Hints + 条件广告 preconnect / preload）
+    |--------------------------------------------------------------------------
+    | 挂在 nova.public 中间件组上：
+    | - same_origin_early_hints：自动提取 <head> 中的同源关键 CSS 与 LCP 图片 preload，输出
+    |   RFC 8288 Link 响应头以启用 Cloudflare 103 Early Hints（排在广告预连之前）；
+    | - 广告加速：仅当页面 <head> 真实输出白名单广告脚本时自动补齐入口域与必经二级域
+    |   preconnect（≤2 个）及 gpt.js / adsbygoogle.js preload。
     */
     'ad_performance_hints' => [
-        'enabled' => true,
+        'enabled'                 => true,
+        'same_origin_early_hints' => true,
+        'max_early_hint_styles'   => 4,
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | SEO 防护
+    |--------------------------------------------------------------------------
+    | 非生产环境（local / staging / development 等，不含 testing）自动向公开响应注入
+    | X-Robots-Tag: noindex, nofollow，防止测试/预发域名被搜索引擎收录稀释主站权重。
+    */
+    'seo' => [
+        'noindex_outside_production' => true,
     ],
 
     /*
@@ -251,6 +279,9 @@ return [
         'cap_at_end_of_day'      => (bool) env('PAGE_CACHE_CAP_AT_END_OF_DAY', false),
         'stale_while_revalidate' => (int) env('PAGE_CACHE_STALE_WHILE_REVALIDATE', 3600),
         'stale_if_error'         => (int) env('PAGE_CACHE_STALE_IF_ERROR', 86400),
+        // 按路由名对带非空查询参数的请求收紧缓存时长，防止 /search?q= 随机词污染 CDN。
+        // 示例：'search' => ['param' => 'q', 'max_age' => 60, 's_maxage' => 300]
+        'query_short_cache'      => [],
     ],
 
     /*

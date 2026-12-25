@@ -6,6 +6,14 @@
 
 ## [未发布]
 
+## [2.17.0] - 2026-12-25
+### 新增
+- `AdPerformanceHints` 新增同源关键资源 103 Early Hints 自动提取（`ad_performance_hints.same_origin_early_hints` 默认 `true`，`max_early_hint_styles` 默认 `4`）：自动从 `<head>` 提取同源 LCP 图片 `preload` 与关键 CSS（排除 `media="print"`、`/vendor/`、`/filament/`），按「同源关键资源 → 宿主既有 Link → 广告预连与脚本预载」顺序去重合并输出 RFC 8288 `Link` 响应头。
+- 新增 `NoIndexOutsideProduction` 中间件（默认挂入 `nova.public` 与包内静态页路由，开关 `seo.noindex_outside_production` 默认 `true`）：在非生产环境（`local` / `staging` / `development` 等，不含 `testing`）自动补齐 `X-Robots-Tag: noindex, nofollow`，已有 `X-Robots-Tag` 时保留原值不覆盖。
+- `ad-slot.blade.php` 保留 `class="ad"` 并附加 `data-ad-position="{position}"`，新增 `ad_slot.margin` 与 `ad_slot.min_height`（支持全局字符串或按位数组）配置项，减少宿主 publish 覆盖。
+- 新增零依赖 500 兜底模板 `nova-admin::errors.500`（不查库、不读配置、自带 `noindex`）。
+- `CacheablePage` 新增 `page_cache.query_short_cache` 可选配置，支持按路由名对带非空查询参数的请求（如 `/search?q=...`）收紧 `max-age` / `s-maxage`。
+
 ## [2.16.0] - 2026-12-24
 ### 新增
 - 新增 `AdPerformanceHints` 前台中间件（默认挂入 `nova.public` 组，由 `config/nova-admin.php` 的 `ad_performance_hints.enabled` 控制）：仅当 200 HTML `<head>` 真实包含白名单广告脚本时，自动注入入口域与必经二级域 `preconnect`（合计 ≤2 个）、Google 广告入口总脚本（`gpt.js` / `adsbygoogle.js`）带镜像 `crossorigin` 的 `preload as=script` 及 RFC 8288 `Link` 头（Cloudflare 103 Early Hints），无广告页零输出且对已有标签与 `Link` 头严格去重。
