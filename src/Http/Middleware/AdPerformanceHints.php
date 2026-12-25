@@ -20,15 +20,20 @@ class AdPerformanceHints
 {
     private const MAX_PRECONNECTS = 2;
 
-    /** @var list<string> 允许自动输出 preconnect 的主流广告脚本主机名白名单 */
+    /** @var list<string> 允许自动输出 preconnect 与脚本去重的主流广告/SSP 脚本主机名白名单 */
     private const ALLOWED_HOSTS = [
         'pagead2.googlesyndication.com',
         'securepubads.g.doubleclick.net',
+        'cdn.pubfuture-ssp.com',
         'cdn.taboola.com',
         'widgets.outbrain.com',
         'ads.pubmatic.com',
         'js.revcontent.com',
         'jsc.mgid.com',
+        'hb.vntsm.com',
+        'cdn.snigelweb.com',
+        'scripts.mediavine.com',
+        'ads.adthrive.com',
     ];
 
     /** @var array<string, string> 入口广告脚本域 => 脚本执行后必经的二级隐藏竞价/核心库域 */
@@ -70,6 +75,22 @@ class AdPerformanceHints
             return $response;
         }
 
+        $mutated = false;
+
+        if (config('nova-admin.ad_performance_hints.deduplicate_ad_scripts', true)) {
+            $deduped = $this->deduplicateHeadAdScripts($content, $headEnd);
+            if ($deduped !== $content) {
+                $content = $deduped;
+                $mutated = true;
+                $headEnd = stripos($content, '</head>');
+                if ($headEnd === false) {
+                    $response->setContent($content);
+
+                    return $response;
+                }
+            }
+        }
+
         $headRaw = substr($content, 0, $headEnd);
         $head = (string) preg_replace('#<noscript\b[^>]*>.*?</noscript>#is', '', $headRaw);
 
@@ -84,8 +105,21 @@ class AdPerformanceHints
         if ($origins !== [] || $preloadScript !== null) {
             $updated = $this->injectHeadTags($content, $headEnd, $origins, $preloadScript);
             if ($updated !== $content) {
-                $response->setContent($updated);
+                $content = $updated;
+                $mutated = true;
             }
+        }
+
+        if (config('nova-admin.ad_performance_hints.speculation_rules', true)) {
+            $withSpeculation = $this->injectSpeculationRules($content);
+            if ($withSpeculation !== $content) {
+                $content = $withSpeculation;
+                $mutated = true;
+            }
+        }
+
+        if ($mutated) {
+            $response->setContent($content);
         }
 
         if ($sameOriginLinks !== [] || $origins !== [] || $preloadScript !== null) {
@@ -448,5 +482,95 @@ class AdPerformanceHints
         }
 
         return $attrs;
+    }
+
+    /**
+     * 自动移除 <head> 内完全重复的外部白名单广告 SDK <script src="..."></script> 标签
+     * （例如多个广告位各自粘贴了一份相同的 SSP loader 脚本），保留首次出现位置与内联代码不变。
+     */
+    private function deduplicateHeadAdScripts(string $html, int $headEnd): string
+    {
+        $head = substr($html, 0, $headEnd);
+        $seenSrc = [];
+        $changed = false;
+
+        $cleanedHead = (string) preg_replace_callback(
+            '#<script\b([^>]*)>\s*</script>#is',
+            function (array $m) use (&$seenSrc, &$changed): string {
+                $attrs = $this->parseAttributes('<script'.$m[1].'>');
+                $src = trim($attrs['src'] ?? '');
+                if ($src === '') {
+                    return $m[0];
+                }
+
+                $normalized = str_starts_with($src, '//') ? 'https:'.$src : $src;
+                $parts = parse_url($normalized);
+                $scheme = strtolower((string) ($parts['scheme'] ?? ''));
+                $host = strtolower((string) ($parts['host'] ?? ''));
+                if ($scheme !== 'https' || $host === '' || ! in_array($host, self::ALLOWED_HOSTS, true)) {
+                    return $m[0];
+                }
+
+                if (isset($seenSrc[$normalized])) {
+                    $changed = true;
+
+                    return '';
+                }
+
+                $seenSrc[$normalized] = true;
+
+                return $m[0];
+            },
+            $head
+        );
+
+        return $changed ? $cleanedHead.substr($html, $headEnd) : $html;
+    }
+
+    /**
+     * 在公开 200 HTML 的 </body> 前注入原生 Speculation Rules API（零 JS 开销），
+     * 对同源普通链接做 moderate 级（悬停 / 指针按下）HTML 预取，使 MPA 跳转接近瞬开且不提前触发新页广告曝光。
+     * 页面已包含 speculationrules 或无 </body> 时跳过。
+     */
+    private function injectSpeculationRules(string $html): string
+    {
+        if (stripos($html, 'speculationrules') !== false) {
+            return $html;
+        }
+
+        $bodyEnd = strripos($html, '</body>');
+        if ($bodyEnd === false) {
+            return $html;
+        }
+
+        $excludes = array_values(array_filter(
+            (array) config('nova-admin.ad_performance_hints.speculation_exclude_urls', []),
+            static fn (mixed $p): bool => is_string($p) && trim($p) !== ''
+        ));
+
+        $whereAnd = [
+            ['href_matches' => '/*'],
+            ['not' => ['selector_matches' => '[rel~="nofollow"], [target="_blank"], [download], [data-no-prefetch]']],
+        ];
+
+        if ($excludes !== []) {
+            $whereAnd[] = ['not' => ['href_matches' => count($excludes) === 1 ? $excludes[0] : $excludes]];
+        }
+
+        $payload = json_encode([
+            'prefetch' => [[
+                'source'    => 'document',
+                'where'     => ['and' => $whereAnd],
+                'eagerness' => 'moderate',
+            ]],
+        ], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+
+        if (! is_string($payload) || $payload === '') {
+            return $html;
+        }
+
+        $tag = '<script type="speculationrules">'.$payload.'</script>';
+
+        return substr($html, 0, $bodyEnd).$tag."\n".substr($html, $bodyEnd);
     }
 }

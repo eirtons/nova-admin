@@ -4,9 +4,16 @@
      同时附带 data-ad-position="{{ $position }}" 便于按位定制样式。 --}}
 @php
     $margin = (string) config('nova-admin.ad_slot.margin', '10px auto');
-    $minHeightConfig = config('nova-admin.ad_slot.min_height');
-    $minHeight = is_array($minHeightConfig)
-        ? ($minHeightConfig[$position] ?? null)
-        : (is_string($minHeightConfig) && $minHeightConfig !== '' ? $minHeightConfig : null);
+    $minHeightConfig = config('nova-admin.ad_slot.min_height', '250px');
+    if (is_array($minHeightConfig)) {
+        $rawMinHeight = array_key_exists($position, $minHeightConfig)
+            ? $minHeightConfig[$position]
+            : ($minHeightConfig['default'] ?? null);
+        $minHeight = is_string($rawMinHeight) && trim($rawMinHeight) !== '' ? trim($rawMinHeight) : null;
+    } else {
+        $minHeight = is_string($minHeightConfig) && trim($minHeightConfig) !== '' ? trim($minHeightConfig) : null;
+    }
+    $containConfig = config('nova-admin.ad_slot.contain', 'layout');
+    $contain = is_string($containConfig) && trim($containConfig) !== '' ? trim($containConfig) : null;
 @endphp
-<div class="ad" data-ad-position="{{ $position }}" style="width: 100% !important; text-align: center !important; margin: {{ $margin }} !important; overflow: hidden !important;{{ $minHeight ? ' min-height: '.$minHeight.' !important;' : '' }}">{!! $html !!}</div>
+<div class="ad" data-ad-position="{{ $position }}" style="width: 100% !important; text-align: center !important; margin: {{ $margin }} !important; overflow: hidden !important;{{ $contain ? ' contain: '.$contain.';' : '' }}{{ $minHeight ? ' min-height: '.$minHeight.' !important;' : '' }}">{!! $html !!}</div>

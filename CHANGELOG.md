@@ -6,6 +6,12 @@
 
 ## [未发布]
 
+## [2.18.0] - 2026-12-25
+### 新增
+- `AdPerformanceHints` 新增外部广告 SDK 脚本自动去重（`ad_performance_hints.deduplicate_ad_scripts` 默认 `true`）并扩充主流 SSP 预连白名单（`cdn.pubfuture-ssp.com`、`hb.vntsm.com`、`cdn.snigelweb.com`、`scripts.mediavine.com`、`ads.adthrive.com`），自动剔除 `<head>` 内重复粘贴的相同广告 loader `<script src>` 标签。
+- `AdPerformanceHints` 新增零 JS 的原生 MPA 预取规则自动注入（`ad_performance_hints.speculation_rules` 默认 `true`）：在公开 200 HTML `</body>` 前自动注入 `eagerness: moderate` 的 `<script type="speculationrules">`，排除后台、登录、搜索、查询串与 `nofollow` 链接，大幅提速买量访客二次点击而不提前触发广告曝光。
+- `config/nova-admin.php` 的 `ad_slot` 新增 `contain` 配置项（默认 `'layout'`），并将 `min_height` 默认值由 `null` 升级为 `'250px'`（按位数组支持 `'default'` 回退键，传 `null` 或 `''` 可关闭），开箱消除全站群内容横幅广告位回填引发的 CLS 跳动与误触风险（`anchor` / `interstitial` 等无包装布局级浮层位不受影响）。
+
 ## [2.17.0] - 2026-12-25
 ### 新增
 - `AdPerformanceHints` 新增同源关键资源 103 Early Hints 自动提取（`ad_performance_hints.same_origin_early_hints` 默认 `true`，`max_early_hint_styles` 默认 `4`）：自动从 `<head>` 提取同源 LCP 图片 `preload` 与关键 CSS（排除 `media="print"`、`/vendor/`、`/filament/`），按「同源关键资源 → 宿主既有 Link → 广告预连与脚本预载」顺序去重合并输出 RFC 8288 `Link` 响应头。

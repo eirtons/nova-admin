@@ -161,4 +161,61 @@ class AdPerformanceHintsTest extends TestCase
         config(['nova-admin.ad_performance_hints.same_origin_early_hints' => false]);
         $this->assertEmpty($this->get('/many-styles')->assertOk()->headers->all('link'));
     }
+
+    public function test_deduplicates_duplicate_whitelisted_ad_scripts_in_head_and_preconnects_ssp(): void
+    {
+        Route::middleware('nova.public')->get('/dup-ssp', function () {
+            return response(
+                '<!doctype html><html><head>'
+                .'<script async src="https://cdn.pubfuture-ssp.com/v2/unit/pt.js"></script>'
+                .'<script>window.slot1 = 1;</script>'
+                .'<script async src="https://cdn.pubfuture-ssp.com/v2/unit/pt.js"></script>'
+                .'<script async src="https://cdn.pubfuture-ssp.com/v2/unit/pt.js"></script>'
+                .'<script src="https://unknown.example.com/custom.js"></script>'
+                .'<script src="https://unknown.example.com/custom.js"></script>'
+                .'</head><body>ok</body></html>',
+                200,
+                ['Content-Type' => 'text/html; charset=UTF-8']
+            );
+        });
+
+        $res = $this->get('/dup-ssp')->assertOk();
+        $html = $res->getContent();
+        $head = explode('</head>', $html, 2)[0];
+
+        $this->assertSame(1, substr_count($head, 'https://cdn.pubfuture-ssp.com/v2/unit/pt.js'));
+        $this->assertStringContainsString('<link rel="preconnect" href="https://cdn.pubfuture-ssp.com" crossorigin>', $head);
+        // 非白名单脚本保持不动，防止误删宿主自定义脚本
+        $this->assertSame(2, substr_count($head, 'https://unknown.example.com/custom.js'));
+        $this->assertStringContainsString('window.slot1 = 1;', $head);
+    }
+
+    public function test_injects_moderate_speculation_rules_and_skips_when_already_present_or_disabled(): void
+    {
+        Route::middleware('nova.public')->get('/mpa-article', function () {
+            return response(
+                '<!doctype html><html><head><title>A</title></head><body><a href="/article/2">Next</a></body></html>',
+                200,
+                ['Content-Type' => 'text/html; charset=UTF-8']
+            );
+        });
+
+        $html = $this->get('/mpa-article')->assertOk()->getContent();
+        $this->assertSame(1, substr_count($html, '<script type="speculationrules">'));
+        $this->assertStringContainsString('"eagerness":"moderate"', $html);
+        $this->assertStringContainsString('"/admin/*"', $html);
+        $this->assertStringContainsString('"/search/*"', $html);
+
+        Route::middleware('nova.public')->get('/custom-spec', function () {
+            return response(
+                '<!doctype html><html><head></head><body><script type="speculationrules">{"prefetch":[]}</script></body></html>',
+                200,
+                ['Content-Type' => 'text/html; charset=UTF-8']
+            );
+        });
+        $this->assertSame(1, substr_count($this->get('/custom-spec')->assertOk()->getContent(), 'speculationrules'));
+
+        config(['nova-admin.ad_performance_hints.speculation_rules' => false]);
+        $this->assertStringNotContainsString('speculationrules', $this->get('/mpa-article')->assertOk()->getContent());
+    }
 }

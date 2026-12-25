@@ -32,8 +32,34 @@ class AdComponentTest extends TestCase
 
         $this->assertStringContainsString('width: 100% !important', $html);
         $this->assertStringContainsString('text-align: center !important', $html);
+        $this->assertStringContainsString('contain: layout;', $html);
+        $this->assertStringContainsString('min-height: 250px !important;', $html);
         $this->assertStringContainsString('<ins data-position="home_banner1"></ins>', $html);
         $this->assertStringContainsString('class="ad"', $html);
+    }
+
+    public function test_ad_slot_min_height_and_contain_can_be_overridden_per_position_or_disabled(): void
+    {
+        $this->fakeBody();
+
+        config([
+            'nova-admin.ad_slot.min_height' => ['home_banner1' => '90px', 'default' => '280px'],
+            'nova-admin.ad_slot.contain' => 'content',
+        ]);
+
+        $banner1 = Blade::render('<x-ad-body position="home_banner1" />');
+        $banner2 = Blade::render('<x-ad-body position="home_banner2" />');
+        $this->assertStringContainsString('min-height: 90px !important;', $banner1);
+        $this->assertStringContainsString('contain: content;', $banner1);
+        $this->assertStringContainsString('min-height: 280px !important;', $banner2);
+
+        config([
+            'nova-admin.ad_slot.min_height' => null,
+            'nova-admin.ad_slot.contain' => null,
+        ]);
+        $plain = Blade::render('<x-ad-body position="home_banner1" />');
+        $this->assertStringNotContainsString('min-height:', $plain);
+        $this->assertStringNotContainsString('contain:', $plain);
     }
 
     // GPT 的固定宽度 __container__ 是块级元素，text-align 居中不了，要靠这段样式；一页只需一份

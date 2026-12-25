@@ -119,27 +119,43 @@ return [
     | 广告位包装样式（ad-slot.blade.php）
     |--------------------------------------------------------------------------
     | 保留 class="ad" 并附加 data-ad-position="{position}"，便于按位定制样式与防 CLS 预留高度。
-    | min_height 支持全局字符串（如 '250px'）或按位映射数组（如 ['home_banner1' => '250px']）。
+    | min_height 默认 '250px'（对齐主流 300x250 / Fluid 内容横幅位，消除回填前后跳动与误触）；
+    | 支持全局字符串、null/''（关闭默认预留）或按位映射数组（如 ['home_banner1' => '250px', 'top_strip' => '90px']）。
+    | contain 默认 'layout' 隔离广告容器回流重排（设为 null/'' 可关闭）。
     */
     'ad_slot' => [
         'margin'     => '10px auto',
-        'min_height' => null,
+        'min_height' => '250px',
+        'contain'    => 'layout',
     ],
 
     /*
     |--------------------------------------------------------------------------
-    | 前台性能加速（同源 103 Early Hints + 条件广告 preconnect / preload）
+    | 前台性能加速（同源 103 Early Hints + 条件广告 preconnect / preload + Speculation Rules）
     |--------------------------------------------------------------------------
     | 挂在 nova.public 中间件组上：
     | - same_origin_early_hints：自动提取 <head> 中的同源关键 CSS 与 LCP 图片 preload，输出
     |   RFC 8288 Link 响应头以启用 Cloudflare 103 Early Hints（排在广告预连之前）；
     | - 广告加速：仅当页面 <head> 真实输出白名单广告脚本时自动补齐入口域与必经二级域
-    |   preconnect（≤2 个）及 gpt.js / adsbygoogle.js preload。
+    |   preconnect（≤2 个）及 gpt.js / adsbygoogle.js preload；
+    | - deduplicate_ad_scripts：自动剔除 <head> 中完全重复的外部白名单广告 SDK <script src> 标签；
+    | - speculation_rules：向公开 200 HTML </body> 前自动注入零 JS 的 <script type="speculationrules">
+    |   （eagerness=moderate 同源链接预取，自动排除后台/登录/搜索/静态文件与 nofollow 链接），加速 MPA 二次点击。
     */
     'ad_performance_hints' => [
-        'enabled'                 => true,
-        'same_origin_early_hints' => true,
-        'max_early_hint_styles'   => 4,
+        'enabled'                  => true,
+        'same_origin_early_hints'  => true,
+        'max_early_hint_styles'    => 4,
+        'deduplicate_ad_scripts'   => true,
+        'speculation_rules'        => true,
+        'speculation_exclude_urls' => [
+            '/admin', '/admin/*',
+            '/login', '/login/*',
+            '/logout', '/logout/*',
+            '/livewire/*',
+            '/search', '/search/*', '/*\\?*',
+            '/ads.txt', '/robots.txt', '/sitemap.xml',
+        ],
     ],
 
     /*
