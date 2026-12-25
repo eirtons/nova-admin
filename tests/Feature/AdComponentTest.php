@@ -70,7 +70,8 @@ class AdComponentTest extends TestCase
         $html = Blade::render('<x-ad-body position="home_banner1" /><x-ad-body position="home_banner2" />');
 
         $this->assertSame(1, substr_count($html, '<style>'));
-        $this->assertStringContainsString('.ad [id$="__container__"]{margin-left:auto!important;margin-right:auto!important}', $html);
+        $this->assertStringContainsString('.ad iframe,.ad [id$="__container__"]{margin-left:auto!important;margin-right:auto!important}', $html);
+        $this->assertStringContainsString('.ad [id$="__container__"]{text-align:center!important}', $html);
         $this->assertLessThan(strpos($html, 'class="ad"'), strpos($html, '<style>'));
     }
 

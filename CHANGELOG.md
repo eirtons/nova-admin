@@ -6,6 +6,11 @@
 
 ## [未发布]
 
+## [2.18.1] - 2026-12-25
+### 修复
+- `<x-ad-body>` 居中样式补齐 `.ad iframe` 的 `margin-left/right: auto !important` 及 `.ad [id$="__container__"]` 的 `text-align: center !important`：修复 GAM 广告位同时勾选 `Fluid` 与固定尺寸（如 `300×250`）时，GPT 外层 `__container__` 撑满 `100%` 且默认左对齐、内层 `iframe` 在 PC 与移动端均贴左展示的问题（同时保持 AdSense 自适应 `<ins>` 100% 可用宽度不塌陷）。
+- `composer.json` 补充 `conflict: {"openspout/openspout": ">=4.29.0"}`，修复无 `composer.lock` 的 PHP 8.2 CI 环境在解析最新 `filament/actions` 时命中仅支持 PHP ≥8.3 的 `openspout 4.33+` 导致依赖安装失败的问题。
+
 ## [2.18.0] - 2026-12-25
 ### 新增
 - `AdPerformanceHints` 新增外部广告 SDK 脚本自动去重（`ad_performance_hints.deduplicate_ad_scripts` 默认 `true`）并扩充主流 SSP 预连白名单（`cdn.pubfuture-ssp.com`、`hb.vntsm.com`、`cdn.snigelweb.com`、`scripts.mediavine.com`、`ads.adthrive.com`），自动剔除 `<head>` 内重复粘贴的相同广告 loader `<script src>` 标签。
