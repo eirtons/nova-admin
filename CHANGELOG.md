@@ -6,6 +6,11 @@
 
 ## [未发布]
 
+## [2.18.3] - 2026-12-26
+### 优化
+- `EdgeCacheService` 对自动延迟触发的 `flushPending()` 增加按站点 `host` 的冷却节流（`cloudflare.auto_purge_cooldown`，默认 `60` 秒；显式 `purge_edge_cache(..., now: true)` 与 `nova-admin:purge-edge-cache` 不受限），减少连续队列任务与多站并发撞 Cloudflare `purge_cache` HTTP 429 的概率。
+- `EdgeCacheService::zoneId()` 在 Cloudflare API 正常返回但账号下不存在对应域名 Zone 时负缓存 24 小时（`cloudflare.missing_zone_ttl`，默认 `86400` 秒；接口异常不负缓存），消除未接入当前 Cloudflare 账号的站点在每次内容变更时重复逐级查询 `/zones` 的无效请求。
+
 ## [2.18.2] - 2026-12-26
 ### 修复
 - `AdPerformanceHints` 在向 `Illuminate\Http\Response` 写回修改后的 HTML 字符串时保留原始 `View` 实例（`$response->original`），修复注入 `speculationrules` / 广告预连标签后下游宿主测试调用 `assertViewHas()` / `assertViewIs()` 报 `The response is not a view` 的问题。

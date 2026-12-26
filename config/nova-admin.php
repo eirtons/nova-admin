@@ -310,8 +310,10 @@ return [
     | Token 需要 Zone.Read（zone_id 留空时按域名自动查）+ Zone.Cache Purge 权限。
     */
     'cloudflare' => [
-        'api_token' => env('CLOUDFLARE_API_TOKEN', ''),
-        'zone_id'   => env('CLOUDFLARE_ZONE_ID', ''),
+        'api_token'           => env('CLOUDFLARE_API_TOKEN', ''),
+        'zone_id'             => env('CLOUDFLARE_ZONE_ID', ''),
+        'auto_purge_cooldown' => (int) env('CLOUDFLARE_AUTO_PURGE_COOLDOWN', 60),
+        'missing_zone_ttl'    => (int) env('CLOUDFLARE_MISSING_ZONE_TTL', 86400),
     ],
 
     /*

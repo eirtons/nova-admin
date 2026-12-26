@@ -183,4 +183,49 @@ class EdgeCacheServiceTest extends TestCase
         config(['nova-admin.cloudflare.api_token' => '']);
         $this->assertSame(1, Artisan::call('nova-admin:purge-edge-cache'));
     }
+
+    public function test_caches_missing_zone_negatively_without_repeating_zone_lookups(): void
+    {
+        config(['nova-admin.cloudflare.zone_id' => '']);
+        Http::fake([
+            'api.cloudflare.com/client/v4/zones*' => Http::response(['success' => true, 'result' => []]),
+        ]);
+
+        $this->assertFalse($this->edgeCache()->purge('first'));
+        $this->assertFalse($this->edgeCache()->purge('second'));
+
+        // 首次逐级查 a.example.com 与 example.com 共 2 次，负缓存命中后第二次 0 请求
+        Http::assertSentCount(2);
+    }
+
+    public function test_transient_zone_lookup_error_is_not_negatively_cached(): void
+    {
+        config(['nova-admin.cloudflare.zone_id' => '']);
+        Http::fakeSequence()
+            ->push(['success' => false], 500)
+            ->push(['success' => false], 500)
+            ->push(['success' => true, 'result' => [['id' => 'zoneRecovered']]])
+            ->push(['success' => true]);
+
+        $this->assertFalse($this->edgeCache()->purge('transient_fail'));
+        $this->assertTrue($this->edgeCache()->purge('recovered'));
+    }
+
+    public function test_auto_flush_pending_throttles_within_cooldown_while_manual_purge_bypasses(): void
+    {
+        $this->fakeCloudflare();
+
+        purge_edge_cache('job_1');
+        $this->app['events']->dispatch(new JobProcessed('sync', Mockery::mock(Job::class)));
+        Http::assertSentCount(1);
+
+        // 60 秒冷却窗口内的第二次自动队列清理被节流合并跳过
+        purge_edge_cache('job_2');
+        $this->app['events']->dispatch(new JobProcessed('sync', Mockery::mock(Job::class)));
+        Http::assertSentCount(1);
+
+        // 手动立即清理（now: true）不受自动节流限制
+        $this->assertTrue(purge_edge_cache('manual_force', now: true));
+        Http::assertSentCount(2);
+    }
 }

@@ -23,6 +23,8 @@ class EdgeCacheService
 {
     private const API = 'https://api.cloudflare.com/client/v4';
 
+    private const ZONE_NOT_FOUND = '__NONE__';
+
     /** @var array<int, string> 待清的原因，请求 / 命令 / 队列任务结束时合并清一次 */
     protected array $pending = [];
 
@@ -38,7 +40,7 @@ class EdgeCacheService
         }
     }
 
-    /** 执行登记过的待清；没有待清时什么都不做。 */
+    /** 执行登记过的待清；没有待清时什么都不做。自动触发按 host 节流，防连续任务撞 Cloudflare 429。 */
     public function flushPending(): bool
     {
         if ($this->pending === []) {
@@ -48,7 +50,26 @@ class EdgeCacheService
         $reason = implode(',', $this->pending);
         $this->pending = [];
 
-        return $this->purge($reason);
+        $cooldown = max(0, (int) config('nova-admin.cloudflare.auto_purge_cooldown', 60));
+        $host = (string) parse_url((string) config('app.url'), PHP_URL_HOST);
+        $cooldownKey = "nova-admin:cloudflare-purge-cooldown:{$host}";
+
+        if ($cooldown > 0 && $host !== '' && Cache::has($cooldownKey)) {
+            Log::info('Cloudflare 边缘缓存处于节流冷却窗口内，合并跳过本次自动清理', [
+                'reason' => $reason,
+                'host' => $host,
+                'cooldown_seconds' => $cooldown,
+            ]);
+
+            return false;
+        }
+
+        $ok = $this->purge($reason);
+        if ($ok && $cooldown > 0 && $host !== '') {
+            Cache::put($cooldownKey, 1, $cooldown);
+        }
+
+        return $ok;
     }
 
     public function purge(string $reason): bool
@@ -123,7 +144,7 @@ class EdgeCacheService
 
     /**
      * 优先用 CLOUDFLARE_ZONE_ID；没配就按 host 逐级去掉子域名查（a.example.com → example.com）。
-     * 查到的才缓存，查不到下次重试。
+     * 命中永久缓存；全部 HTTP 正常响应但均未匹配到 zone 时负缓存 24 小时，避免非 CF 域名反复请求 /zones。
      */
     protected function zoneId(string $token, string $host): ?string
     {
@@ -133,24 +154,40 @@ class EdgeCacheService
             return $configured;
         }
 
-        return Cache::rememberForever("nova-admin:cloudflare-zone:{$host}", function () use ($token, $host) {
-            $labels = explode('.', $host);
+        $cacheKey = "nova-admin:cloudflare-zone:{$host}";
+        $cached = Cache::get($cacheKey);
+        if (is_string($cached) && $cached !== '') {
+            return $cached === self::ZONE_NOT_FOUND ? null : $cached;
+        }
 
-            while (count($labels) >= 2) {
-                $response = Http::withToken($token)
-                    ->timeout(10)
-                    ->get(self::API.'/zones', ['name' => implode('.', $labels)]);
+        $labels = explode('.', $host);
+        $hadHttpError = false;
 
-                $id = $response->json('result.0.id');
+        while (count($labels) >= 2) {
+            $response = Http::withToken($token)
+                ->timeout(10)
+                ->get(self::API.'/zones', ['name' => implode('.', $labels)]);
 
-                if ($response->successful() && is_string($id) && $id !== '') {
-                    return $id;
-                }
-
-                array_shift($labels);
+            if (! $response->successful()) {
+                $hadHttpError = true;
             }
 
-            return null;
-        });
+            $id = $response->json('result.0.id');
+
+            if ($response->successful() && is_string($id) && $id !== '') {
+                Cache::forever($cacheKey, $id);
+
+                return $id;
+            }
+
+            array_shift($labels);
+        }
+
+        $missingTtl = max(0, (int) config('nova-admin.cloudflare.missing_zone_ttl', 86400));
+        if (! $hadHttpError && $missingTtl > 0) {
+            Cache::put($cacheKey, self::ZONE_NOT_FOUND, $missingTtl);
+        }
+
+        return null;
     }
 }
