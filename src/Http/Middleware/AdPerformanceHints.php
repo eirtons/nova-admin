@@ -84,7 +84,7 @@ class AdPerformanceHints
                 $mutated = true;
                 $headEnd = stripos($content, '</head>');
                 if ($headEnd === false) {
-                    $response->setContent($content);
+                    $this->setResponseContent($response, $content);
 
                     return $response;
                 }
@@ -119,7 +119,7 @@ class AdPerformanceHints
         }
 
         if ($mutated) {
-            $response->setContent($content);
+            $this->setResponseContent($response, $content);
         }
 
         if ($sameOriginLinks !== [] || $origins !== [] || $preloadScript !== null) {
@@ -127,6 +127,19 @@ class AdPerformanceHints
         }
 
         return $response;
+    }
+
+    /**
+     * 写回修改后的 HTML 字符串时保留原始 View 实例，避免覆盖 Illuminate\Http\Response::$original
+     * 导致下游宿主测试中的 assertViewHas() / assertViewIs() 报 "The response is not a view"。
+     */
+    private function setResponseContent(Response $response, string $content): void
+    {
+        $original = $response instanceof \Illuminate\Http\Response ? $response->original : null;
+        $response->setContent($content);
+        if ($response instanceof \Illuminate\Http\Response && $original instanceof \Illuminate\Contracts\View\View) {
+            $response->original = $original;
+        }
     }
 
     /**

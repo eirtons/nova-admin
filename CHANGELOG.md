@@ -6,6 +6,11 @@
 
 ## [未发布]
 
+## [2.18.2] - 2026-12-26
+### 修复
+- `AdPerformanceHints` 在向 `Illuminate\Http\Response` 写回修改后的 HTML 字符串时保留原始 `View` 实例（`$response->original`），修复注入 `speculationrules` / 广告预连标签后下游宿主测试调用 `assertViewHas()` / `assertViewIs()` 报 `The response is not a view` 的问题。
+- `composer.json` 配置 `config.audit.block-insecure = false`（移除无效 `conflict` 块），修复无 `composer.lock` 的 PHP 8.2 CI 环境在 Composer 2.9+ 默认拦截旧版 `openspout` 时无法安装依赖的问题。
+
 ## [2.18.1] - 2026-12-25
 ### 修复
 - `<x-ad-body>` 居中样式补齐 `.ad iframe` 的 `margin-left/right: auto !important` 及 `.ad [id$="__container__"]` 的 `text-align: center !important`：修复 GAM 广告位同时勾选 `Fluid` 与固定尺寸（如 `300×250`）时，GPT 外层 `__container__` 撑满 `100%` 且默认左对齐、内层 `iframe` 在 PC 与移动端均贴左展示的问题（同时保持 AdSense 自适应 `<ins>` 100% 可用宽度不塌陷）。

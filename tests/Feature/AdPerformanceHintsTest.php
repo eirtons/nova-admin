@@ -218,4 +218,19 @@ class AdPerformanceHintsTest extends TestCase
         config(['nova-admin.ad_performance_hints.speculation_rules' => false]);
         $this->assertStringNotContainsString('speculationrules', $this->get('/mpa-article')->assertOk()->getContent());
     }
+
+    public function test_mutating_html_preserves_original_view_instance_for_assert_view_has(): void
+    {
+        Route::middleware('nova.public')->get('/view-response', function () {
+            return view('nova-admin::errors.500', ['error' => null, 'country' => 'japan']);
+        });
+
+        $res = $this->get('/view-response')
+            ->assertOk()
+            ->assertViewIs('nova-admin::errors.500')
+            ->assertViewHas('error', null)
+            ->assertViewHas('country', 'japan');
+
+        $this->assertStringContainsString('<script type="speculationrules">', $res->getContent());
+    }
 }
