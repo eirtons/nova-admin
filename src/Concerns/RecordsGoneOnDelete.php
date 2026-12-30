@@ -2,6 +2,7 @@
 
 namespace Inova\NovaAdmin\Concerns;
 
+use BackedEnum;
 use Inova\NovaAdmin\Models\UrlRule;
 
 /**
@@ -52,7 +53,12 @@ trait RecordsGoneOnDelete
             return (bool) $this->isLive();
         }
 
-        return ($this->getOriginal('status') ?? $this->getAttribute('status')) === 'published';
+        $status = $this->getOriginal('status') ?? $this->getAttribute('status');
+        if ($status instanceof BackedEnum) {
+            $status = $status->value;
+        }
+
+        return $status === 'published';
     }
 
     abstract public function urlGovernancePath(): ?string;

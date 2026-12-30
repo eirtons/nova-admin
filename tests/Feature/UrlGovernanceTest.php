@@ -170,7 +170,7 @@ class UrlGovernanceTest extends TestCase
             retire: fn (SampleGuideModel $g, int $code, ?string $target, ?string $reason) => DB::table('sample_guides')
                 ->where('id', $g->id)
                 ->update([
-                    'status'        => $code === 301 ? 'merged' : 'gone',
+                    'status'        => 'archived',
                     'retire_reason' => $reason,
                 ]),
             name: '示例指南（sample_guides）',
@@ -324,6 +324,38 @@ class UrlGovernanceTest extends TestCase
         ]);
     }
 
+    public function test_records_gone_on_delete_trait_supports_backed_enum_status_cast(): void
+    {
+        $published = SampleEnumGuideModel::create([
+            'slug'   => 'enum-published',
+            'title'  => 'Enum Published',
+            'status' => SampleGuideStatus::Published,
+        ]);
+        $published->delete();
+
+        $this->assertDatabaseHas('url_rules', [
+            'source_path' => '/guides/enum-published',
+            'status_code' => 410,
+        ]);
+
+        // 草稿与归档删除不自动写 410
+        foreach ([
+            ['slug' => 'enum-draft', 'status' => SampleGuideStatus::Draft],
+            ['slug' => 'enum-archived', 'status' => SampleGuideStatus::Archived],
+        ] as $row) {
+            $item = SampleEnumGuideModel::create([
+                'slug'   => $row['slug'],
+                'title'  => $row['slug'],
+                'status' => $row['status'],
+            ]);
+            $item->delete();
+
+            $this->assertDatabaseMissing('url_rules', [
+                'source_path' => '/guides/'.$row['slug'],
+            ]);
+        }
+    }
+
     protected function createSampleXlsx(string $path): void
     {
         $zip = new ZipArchive;
@@ -355,6 +387,34 @@ class SampleGuideModel extends Model
     protected $table = 'sample_guides';
 
     protected $guarded = [];
+
+    public function urlGovernancePath(): ?string
+    {
+        return '/guides/'.$this->slug;
+    }
+}
+
+enum SampleGuideStatus: string
+{
+    case Draft = 'draft';
+    case Published = 'published';
+    case Archived = 'archived';
+}
+
+class SampleEnumGuideModel extends Model
+{
+    use RecordsGoneOnDelete;
+
+    protected $table = 'sample_guides';
+
+    protected $guarded = [];
+
+    protected function casts(): array
+    {
+        return [
+            'status' => SampleGuideStatus::class,
+        ];
+    }
 
     public function urlGovernancePath(): ?string
     {

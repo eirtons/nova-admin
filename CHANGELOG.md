@@ -6,6 +6,10 @@
 
 ## [未发布]
 
+## [2.18.4] - 2026-12-30
+### 修复
+- `RecordsGoneOnDelete::isLiveForUrlGovernance()` 兼容 PHP 原生 `\BackedEnum` 解包，修复宿主模型将 `status` cast 为枚举后删除已发布内容时因严格字符串比较恒为 `false` 而静默跳过 410 `url_rules` 写入的问题，并同步更新 `UrlGovernanceTest` 示例与回归测试。
+
 ## [2.18.3] - 2026-12-26
 ### 优化
 - `EdgeCacheService` 对自动延迟触发的 `flushPending()` 增加按站点 `host` 的冷却节流（`cloudflare.auto_purge_cooldown`，默认 `60` 秒；显式 `purge_edge_cache(..., now: true)` 与 `nova-admin:purge-edge-cache` 不受限），减少连续队列任务与多站并发撞 Cloudflare `purge_cache` HTTP 429 的概率。
