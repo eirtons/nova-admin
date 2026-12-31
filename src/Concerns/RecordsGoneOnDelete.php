@@ -3,11 +3,11 @@
 namespace Inova\NovaAdmin\Concerns;
 
 use BackedEnum;
-use Inova\NovaAdmin\Models\UrlRule;
+use Inova\NovaAdmin\Services\UrlGovernanceService;
 
 /**
  * 可选 Trait：挂在宿主内容模型上后，当已上线记录被直接删除且尚未配置 301 重定向时，
- * 自动写入一条 410 url_rules 记录，避免后台手动删稿制造 404。
+ * 自动写入一条 410 url_rules 记录并同步将指向该路径的历史 301 转为 410，避免制造 404 或 301→410 死跳。
  *
  * 宿主模型只需实现 public function urlGovernancePath(): ?string
  * 并可按需覆盖 public function isLiveForUrlGovernance(): bool。
@@ -26,24 +26,7 @@ trait RecordsGoneOnDelete
                 return;
             }
 
-            $normalized = UrlRule::normalizePath($path);
-            if ($normalized === null || $normalized === '/') {
-                return;
-            }
-
-            $exists = UrlRule::query()
-                ->where('source_path', $normalized)
-                ->where('status_code', UrlRule::STATUS_REDIRECT)
-                ->exists();
-
-            if ($exists) {
-                return;
-            }
-
-            UrlRule::query()->updateOrCreate(
-                ['source_path' => $normalized],
-                ['status_code' => UrlRule::STATUS_GONE, 'target_path' => null, 'reason' => 'deleted'],
-            );
+            app(UrlGovernanceService::class)->recordGone($path, 'deleted');
         });
     }
 

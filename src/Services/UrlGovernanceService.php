@@ -296,6 +296,106 @@ class UrlGovernanceService
     }
 
     /**
+     * 轻量写入单条或批量 410 下线规则，跳过已存在 301（含尾斜杠变体）的路径，
+     * 并同步将历史指向这些路径的 301 规则转为 410，避免形成 301 → 410 死跳转。
+     *
+     * 全程尊重 UrlRule::$muted（批量归档场景可外层置 true 抑制单条 CDN 清理事件），
+     * 有写入或转换时统一清空本地规则缓存。
+     *
+     * @param  string|iterable<int|string, string>  $paths
+     * @return array{written: int, converted_redirects: int}
+     */
+    public function recordGone(string|iterable $paths, string $reason = 'deleted'): array
+    {
+        $items = is_string($paths) ? [$paths] : $paths;
+
+        $uniqueByKey = [];
+        foreach ($items as $rawPath) {
+            if (! is_string($rawPath)) {
+                continue;
+            }
+            $normalized = UrlRule::normalizePath($rawPath);
+            if ($normalized === null || $normalized === '/') {
+                continue;
+            }
+            $matchKey = UrlRule::matchKey($normalized);
+            if ($matchKey === null || isset($uniqueByKey[$matchKey])) {
+                continue;
+            }
+            $uniqueByKey[$matchKey] = $normalized;
+        }
+
+        if ($uniqueByKey === []) {
+            return ['written' => 0, 'converted_redirects' => 0];
+        }
+
+        $written = 0;
+        $converted = 0;
+        $now = now();
+
+        foreach (array_chunk($uniqueByKey, 100, true) as $chunk) {
+            $variantsByKey = [];
+            $allVariants = [];
+            foreach ($chunk as $matchKey => $path) {
+                $variants = $this->pathVariants($path);
+                $variantsByKey[$matchKey] = $variants;
+                foreach ($variants as $variant) {
+                    $allVariants[$variant] = $variant;
+                }
+            }
+
+            $existingRedirectKeys = [];
+            if ($allVariants !== []) {
+                $existingRedirects = UrlRule::query()
+                    ->where('status_code', UrlRule::STATUS_REDIRECT)
+                    ->whereIn('source_path', array_values($allVariants))
+                    ->pluck('source_path');
+
+                foreach ($existingRedirects as $existingPath) {
+                    $existingKey = UrlRule::matchKey((string) $existingPath);
+                    if ($existingKey !== null) {
+                        $existingRedirectKeys[$existingKey] = true;
+                    }
+                }
+            }
+
+            $writtenVariants = [];
+            foreach ($chunk as $matchKey => $path) {
+                if (isset($existingRedirectKeys[$matchKey])) {
+                    continue;
+                }
+
+                $this->upsertRuleByVariants($path, UrlRule::STATUS_GONE, null, $reason);
+                $written++;
+
+                foreach ($variantsByKey[$matchKey] as $variant) {
+                    $writtenVariants[$variant] = $variant;
+                }
+            }
+
+            if ($writtenVariants !== []) {
+                $converted += UrlRule::query()
+                    ->where('status_code', UrlRule::STATUS_REDIRECT)
+                    ->whereIn('target_path', array_values($writtenVariants))
+                    ->update([
+                        'status_code' => UrlRule::STATUS_GONE,
+                        'target_path' => null,
+                        'updated_at'  => $now,
+                    ]);
+            }
+        }
+
+        if ($written > 0 || $converted > 0) {
+            $this->forgetCache();
+        }
+
+        return [
+            'written'             => $written,
+            'converted_redirects' => $converted,
+        ];
+    }
+
+    /**
      * 撤销单条或批量 301 / 410 规则，可选同步恢复站内内容并重建 Sitemap、清理边缘缓存。
      *
      * @param  iterable<int, UrlRule>  $rules

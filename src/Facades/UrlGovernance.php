@@ -19,6 +19,7 @@ use Inova\NovaAdmin\UrlGovernance\ContentAdapter;
  * @method static bool isGoverned(string $pathOrUrl)
  * @method static array preview(array $rawRedirects, array $rawGones, array $options = [])
  * @method static array apply(array $rawRedirects, array $rawGones, array $options = [])
+ * @method static array recordGone(string|iterable $paths, string $reason = 'deleted')
  * @method static array revokeRules(iterable $rules, array $options = [])
  * @method static void forgetCache()
  *

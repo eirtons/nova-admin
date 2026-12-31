@@ -1073,6 +1073,103 @@ class UrlGovernanceTest extends TestCase
         $this->assertSame($preview['link_rewrite_410'], $applied['link_rewrite_410']);
     }
 
+    public function test_records_gone_on_delete_converts_pointing_redirects_and_preserves_existing_redirect_variants(): void
+    {
+        config()->set('nova-admin.url_governance.trailing_slash', true);
+
+        $live = SampleGuideModel::query()->create(['title' => 'Deleted Target', 'slug' => 'deleted-target', 'status' => 'published']);
+        $redirected = SampleGuideModel::query()->create(['title' => 'Already Merged', 'slug' => 'already-merged', 'status' => 'published']);
+
+        // 历史 301（无尾斜杠目标变体）指向即将删除的已上线文章（用 DB::table 模拟开启 trailing_slash 前遗留数据）
+        DB::table('url_rules')->insert([
+            'source_path' => '/guides/old-pointer/',
+            'status_code' => UrlRule::STATUS_REDIRECT,
+            'target_path' => '/guides/deleted-target',
+            'reason'      => 'merged earlier',
+            'created_at'  => now(),
+            'updated_at'  => now(),
+        ]);
+
+        // 即将删除的文章本身已有历史无尾斜杠 301 规则，删除时不应被 410 覆盖
+        DB::table('url_rules')->insert([
+            'source_path' => '/guides/already-merged',
+            'status_code' => UrlRule::STATUS_REDIRECT,
+            'target_path' => '/guides/canonical-target/',
+            'reason'      => 'canonicalized',
+            'created_at'  => now(),
+            'updated_at'  => now(),
+        ]);
+
+        // 预热缓存，验证删除后缓存同步失效
+        $this->assertSame(UrlRule::STATUS_REDIRECT, UrlGovernance::rulesMap()['/guides/old-pointer']['code'] ?? null);
+
+        $live->delete();
+        $redirected->delete();
+
+        $this->assertDatabaseHas('url_rules', [
+            'source_path' => '/guides/deleted-target/',
+            'status_code' => UrlRule::STATUS_GONE,
+            'target_path' => null,
+        ]);
+        $this->assertDatabaseHas('url_rules', [
+            'source_path' => '/guides/old-pointer/',
+            'status_code' => UrlRule::STATUS_GONE,
+            'target_path' => null,
+        ]);
+        $this->assertDatabaseHas('url_rules', [
+            'source_path' => '/guides/already-merged',
+            'status_code' => UrlRule::STATUS_REDIRECT,
+            'target_path' => '/guides/canonical-target/',
+        ]);
+
+        $map = UrlGovernance::rulesMap();
+        $this->assertSame(UrlRule::STATUS_GONE, $map['/guides/deleted-target']['code'] ?? null);
+        $this->assertSame(UrlRule::STATUS_GONE, $map['/guides/old-pointer']['code'] ?? null);
+        $this->assertSame(UrlRule::STATUS_REDIRECT, $map['/guides/already-merged']['code'] ?? null);
+    }
+
+    public function test_record_gone_batch_respects_muted_mode_skips_redirects_and_converts_pointing_301s(): void
+    {
+        UrlRule::query()->create([
+            'source_path' => '/article/10',
+            'status_code' => UrlRule::STATUS_REDIRECT,
+            'target_path' => '/article/20',
+            'reason'      => 'old merge',
+        ]);
+        UrlRule::query()->create([
+            'source_path' => '/article/30',
+            'status_code' => UrlRule::STATUS_REDIRECT,
+            'target_path' => '/article/99',
+            'reason'      => 'keep redirect',
+        ]);
+
+        UrlRule::$muted = true;
+        try {
+            $result = UrlGovernance::recordGone(['/article/20', '/article/30', '/article/20/', '/'], 'archive_hard_dirty');
+        } finally {
+            UrlRule::$muted = false;
+        }
+
+        $this->assertSame(['written' => 1, 'converted_redirects' => 1], $result);
+        $this->assertDatabaseHas('url_rules', [
+            'source_path' => '/article/20',
+            'status_code' => UrlRule::STATUS_GONE,
+            'target_path' => null,
+            'reason'      => 'archive_hard_dirty',
+        ]);
+        $this->assertDatabaseHas('url_rules', [
+            'source_path' => '/article/10',
+            'status_code' => UrlRule::STATUS_GONE,
+            'target_path' => null,
+        ]);
+        $this->assertDatabaseHas('url_rules', [
+            'source_path' => '/article/30',
+            'status_code' => UrlRule::STATUS_REDIRECT,
+            'target_path' => '/article/99',
+        ]);
+        $this->assertSame(UrlRule::STATUS_GONE, UrlGovernance::rulesMap()['/article/10']['code'] ?? null);
+    }
+
     protected function createSampleXlsx(string $path): void
     {
         $zip = new ZipArchive;

@@ -6,6 +6,10 @@
 
 ## [未发布]
 
+## [2.19.2] - 2026-12-31
+### 修复
+- `UrlGovernanceService`（及 `UrlGovernance` Facade）下沉 `recordGone(string|iterable $paths, string $reason = 'deleted')`：按 `pathVariants()` 跳过已有 301 规则（含历史无尾斜杠变体）、批量写入 410 并同步将指向这些路径的历史 301 规则转为 410，全程尊重 `UrlRule::$muted` 并统一失效规则缓存；`RecordsGoneOnDelete` 直接复用该方法，消除删稿遗留 `301 → 410` 死跳转与宿主重复补偿代码。
+
 ## [2.19.1] - 2026-12-31
 ### 修复
 - `UrlGovernanceService` 批量 `preview()` / `apply()`（及单条 `saveRule()`）抽取 `pathVariants()` 与 `upsertRuleByVariants()`，先删多余尾斜杠变体行再更新留存行以杜绝 UNIQUE 冲突；`preview()` 合并历史 `url_rules`（先剔除本批覆盖源路径）统一完成跨批多跳链自动拍平、跨库环路与历史 410 目标阻断及最终目标存活校验；历史 301 拍平与转 410 同步按路径变体匹配。
