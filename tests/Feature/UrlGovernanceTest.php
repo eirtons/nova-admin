@@ -5,8 +5,10 @@ namespace Inova\NovaAdmin\Tests\Feature;
 use Filament\Actions\DeleteAction;
 use Filament\Actions\DeleteBulkAction;
 use Filament\Actions\EditAction;
+use Filament\Forms\Components\TextInput;
 use Filament\Forms\Components\Toggle;
 use Filament\Panel;
+use Filament\Schemas\Components\Text as FilamentText;
 use Filament\Schemas\Schema as FilamentSchema;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Model;
@@ -749,6 +751,41 @@ class UrlGovernanceTest extends TestCase
         $this->assertSame('/guides/new-home', $updated->target_path);
         $this->assertSame([false], $rebuiltWith);
 
+        // 验证编辑态表单锁定 source_path 只读并显示提示；新建态可编辑且无提示
+        $livewire = new class extends \Livewire\Component implements \Filament\Schemas\Contracts\HasSchemas
+        {
+            use \Filament\Schemas\Concerns\InteractsWithSchemas;
+        };
+
+        $createSchema = UrlRuleResource::form(FilamentSchema::make($livewire));
+        $createSource = collect($createSchema->getComponents(withHidden: true))->first(fn ($c) => $c instanceof TextInput && $c->getName() === 'source_path');
+        $this->assertInstanceOf(TextInput::class, $createSource);
+        $this->assertFalse($createSource->isDisabled());
+        $this->assertSame([], $createSource->getChildSchema(TextInput::BELOW_CONTENT_SCHEMA_KEY)?->getComponents() ?? []);
+
+        $editSchema = UrlRuleResource::form(FilamentSchema::make($livewire)->record($rule));
+        $editSource = collect($editSchema->getComponents(withHidden: true))->first(fn ($c) => $c instanceof TextInput && $c->getName() === 'source_path');
+        $this->assertInstanceOf(TextInput::class, $editSource);
+        $this->assertTrue($editSource->isDisabled());
+        $editHelperComponents = $editSource->getChildSchema(TextInput::BELOW_CONTENT_SCHEMA_KEY)?->getComponents() ?? [];
+        $this->assertCount(1, $editHelperComponents);
+        $this->assertInstanceOf(FilamentText::class, $editHelperComponents[0]);
+        $this->assertSame('更换源路径或需联动下线/清理内链请先撤销后重新单篇处理', $editHelperComponents[0]->getContent());
+
+        // Filament 禁用字段提交时省略 source_path 键，EditAction::using 仍应取 $record->source_path 正常保存
+        $updatedWithoutSource = $editAction->process(null, [
+            'record' => $rule->fresh(),
+            'data'   => [
+                'status_code' => 410,
+                'target_path' => null,
+                'reason'      => 'switched to 410',
+            ],
+        ]);
+        $this->assertInstanceOf(UrlRule::class, $updatedWithoutSource);
+        $this->assertSame('/guides/edit-me', $updatedWithoutSource->source_path);
+        $this->assertSame(410, $updatedWithoutSource->status_code);
+        $this->assertNull($updatedWithoutSource->target_path);
+
         // 验证单条 DeleteAction 与批量 DeleteBulkAction 经由 revokeRules 联动恢复内容
         $r1 = UrlRule::create(['source_path' => '/guides/ui-restore-1', 'status_code' => 410]);
         $r2 = UrlRule::create(['source_path' => '/guides/ui-restore-2', 'status_code' => 410]);
@@ -760,7 +797,280 @@ class UrlGovernanceTest extends TestCase
         $bulkAction->process(null, ['records' => collect([$r2]), 'data' => ['restore_content' => true]]);
         $this->assertDatabaseMissing('url_rules', ['id' => $r2->id]);
         $this->assertSame('published', DB::table('sample_guides')->where('slug', 'ui-restore-2')->value('status'));
-        $this->assertSame([false, false, false], $rebuiltWith);
+        $this->assertSame([false, false, false, false], $rebuiltWith);
+    }
+
+    public function test_preview_and_apply_resolve_cross_batch_chains_and_validate_final_target(): void
+    {
+        DB::table('sample_guides')->insert([
+            ['slug' => 'a', 'title' => 'A', 'status' => 'published'],
+            ['slug' => 'b', 'title' => 'B', 'status' => 'archived'],
+            ['slug' => 'c', 'title' => 'C', 'status' => 'published'],
+        ]);
+
+        UrlGovernance::registerEloquent(
+            model: SampleGuideModel::class,
+            findByPath: fn (string $p) => str_starts_with($p, '/guides/')
+                ? SampleGuideModel::query()->where('slug', trim(substr($p, 8), '/'))->first()
+                : null,
+            isLive: fn (SampleGuideModel $g): bool => $g->status === 'published',
+            retire: fn (SampleGuideModel $g) => DB::table('sample_guides')->where('id', $g->id)->update(['status' => 'archived']),
+        );
+
+        // 历史已有 B -> C
+        UrlRule::create(['source_path' => '/guides/b', 'status_code' => 301, 'target_path' => '/guides/c']);
+
+        // 1. 跨批 A -> B 自动拍平为 A -> C，且 validate_targets 校验最终目标 C（即使 B 已下线也应通过）
+        $preview = UrlGovernance::preview(
+            [['source' => '/guides/a', 'target' => '/guides/b']],
+            [],
+        );
+        $this->assertTrue($preview['ok']);
+        $this->assertSame('/guides/c', $preview['redirects'][0]['target']);
+        $this->assertNotEmpty($preview['warnings']);
+        $this->assertStringContainsString('/guides/c', implode(' ', $preview['warnings']));
+
+        // 2. 当最终目标 C 不在线（即使中间跳 B 在线），validate_targets 仍校验拍平后的 C 并阻断
+        DB::table('sample_guides')->where('slug', 'b')->update(['status' => 'published']);
+        DB::table('sample_guides')->where('slug', 'c')->update(['status' => 'archived']);
+        $badPreview = UrlGovernance::preview(
+            [['source' => '/guides/a', 'target' => '/guides/b']],
+            [],
+        );
+        $this->assertFalse($badPreview['ok']);
+        $this->assertStringContainsString('/guides/c', implode(' ', $badPreview['errors']));
+
+        // 恢复 C 上线后执行 apply，落库为单跳 A -> C
+        DB::table('sample_guides')->where('slug', 'c')->update(['status' => 'published']);
+        UrlGovernance::apply(
+            [['source' => '/guides/a', 'target' => '/guides/b']],
+            [],
+            ['rebuild_sitemap' => false, 'purge_edge_cache' => false],
+        );
+        $this->assertDatabaseHas('url_rules', [
+            'source_path' => '/guides/a',
+            'status_code' => 301,
+            'target_path' => '/guides/c',
+        ]);
+    }
+
+    public function test_preview_blocks_cross_batch_410_targets_and_cycles_unless_overwritten_in_batch(): void
+    {
+        // 1. 跨批指向历史 410：阻断
+        UrlRule::create(['source_path' => '/guides/gone-b', 'status_code' => 410]);
+        $goneBlocked = UrlGovernance::preview(
+            [['source' => '/guides/a', 'target' => '/guides/gone-b']],
+            [],
+        );
+        $this->assertFalse($goneBlocked['ok']);
+        $this->assertStringContainsString('410', implode(' ', $goneBlocked['errors']));
+
+        // 1b. 本批同时将 gone-b 改写为 301 -> /guides/c 时不误报，自动拍平 A -> C
+        $goneOverwritten = UrlGovernance::preview(
+            [
+                ['source' => '/guides/a', 'target' => '/guides/gone-b'],
+                ['source' => '/guides/gone-b', 'target' => '/guides/c'],
+            ],
+            [],
+        );
+        $this->assertTrue($goneOverwritten['ok']);
+        $this->assertSame('/guides/c', $goneOverwritten['redirects'][0]['target']);
+
+        // 2. 跨批环路：历史 B -> A，本批 A -> B -> 阻断
+        UrlRule::create(['source_path' => '/guides/cycle-b', 'status_code' => 301, 'target_path' => '/guides/cycle-a']);
+        $cycleBlocked = UrlGovernance::preview(
+            [['source' => '/guides/cycle-a', 'target' => '/guides/cycle-b']],
+            [],
+        );
+        $this->assertFalse($cycleBlocked['ok']);
+        $this->assertStringContainsString('循环跳转', implode(' ', $cycleBlocked['errors']));
+
+        // 2b. 本批同时改写 B -> C 时不误报环路，自动拍平 A -> C
+        $cycleResolved = UrlGovernance::preview(
+            [
+                ['source' => '/guides/cycle-a', 'target' => '/guides/cycle-b'],
+                ['source' => '/guides/cycle-b', 'target' => '/guides/cycle-c'],
+            ],
+            [],
+        );
+        $this->assertTrue($cycleResolved['ok']);
+        $this->assertSame('/guides/cycle-c', $cycleResolved['redirects'][0]['target']);
+    }
+
+    public function test_trailing_slash_variants_deduplicate_and_flatten_legacy_rules_without_duplicates(): void
+    {
+        // 模拟历史在 trailing_slash=false 下写入的无尾斜杠记录
+        config()->set('nova-admin.url_governance.trailing_slash', false);
+        DB::table('url_rules')->insert([
+            ['source_path' => '/foo', 'status_code' => 301, 'target_path' => '/old-canon', 'created_at' => now(), 'updated_at' => now()],
+            ['source_path' => '/legacy-to-foo', 'status_code' => 301, 'target_path' => '/foo', 'created_at' => now(), 'updated_at' => now()],
+            ['source_path' => '/legacy-to-gone', 'status_code' => 301, 'target_path' => '/bar', 'created_at' => now(), 'updated_at' => now()],
+            ['source_path' => '/bar', 'status_code' => 301, 'target_path' => '/old-canon', 'created_at' => now(), 'updated_at' => now()],
+        ]);
+
+        // 切换为 trailing_slash=true 后批量导入 /foo/ -> /new-canon/、/old/ -> /foo/ 与 /bar/ -> 410
+        config()->set('nova-admin.url_governance.trailing_slash', true);
+        UrlGovernance::forgetCache();
+
+        $preview = UrlGovernance::preview(
+            [
+                ['source' => '/foo/', 'target' => '/new-canon/'],
+                ['source' => '/old/', 'target' => '/foo/'],
+            ],
+            [
+                ['source' => '/bar/', 'reason' => '下线'],
+            ],
+        );
+        $this->assertTrue($preview['ok']);
+        $this->assertSame(1, $preview['flatten_history_301']);
+        $this->assertSame(1, $preview['convert_history_410']);
+
+        $res = UrlGovernance::apply(
+            [
+                ['source' => '/foo/', 'target' => '/new-canon/'],
+                ['source' => '/old/', 'target' => '/foo/'],
+            ],
+            [
+                ['source' => '/bar/', 'reason' => '下线'],
+            ],
+            ['rebuild_sitemap' => false, 'purge_edge_cache' => false],
+        );
+
+        $this->assertSame(1, $res['flattened_history']);
+        $this->assertSame(1, $res['converted_history']);
+
+        // 无重复变体行：/foo 已被规范化覆盖为 /foo/，/bar 已覆盖为 /bar/
+        $this->assertSame(1, DB::table('url_rules')->whereIn('source_path', ['/foo', '/foo/'])->count());
+        $this->assertSame(1, DB::table('url_rules')->whereIn('source_path', ['/bar', '/bar/'])->count());
+        $this->assertDatabaseHas('url_rules', ['source_path' => '/foo/', 'status_code' => 301, 'target_path' => '/new-canon/']);
+        $this->assertDatabaseHas('url_rules', ['source_path' => '/old/', 'status_code' => 301, 'target_path' => '/new-canon/']);
+        $this->assertDatabaseHas('url_rules', ['source_path' => '/legacy-to-foo', 'status_code' => 301, 'target_path' => '/new-canon/']);
+        $this->assertDatabaseHas('url_rules', ['source_path' => '/bar/', 'status_code' => 410, 'target_path' => null]);
+        $this->assertDatabaseHas('url_rules', ['source_path' => '/legacy-to-gone', 'status_code' => 410, 'target_path' => null]);
+
+        // 历史同时残留 /dup 与 /dup/ 两条变体行时，saveRule 与 apply 均先删多余变体再更新，不报 UNIQUE 冲突
+        DB::table('url_rules')->insert([
+            ['source_path' => '/dup', 'status_code' => 301, 'target_path' => '/a/', 'created_at' => now(), 'updated_at' => now()],
+            ['source_path' => '/dup/', 'status_code' => 301, 'target_path' => '/b/', 'created_at' => now(), 'updated_at' => now()],
+        ]);
+        $saved = app(UrlGovernanceService::class)->saveRule('/dup/', 301, '/final/');
+        $this->assertSame('/dup/', $saved->source_path);
+        $this->assertSame('/final/', $saved->target_path);
+        $this->assertSame(1, DB::table('url_rules')->whereIn('source_path', ['/dup', '/dup/'])->count());
+    }
+
+    public function test_revoke_rules_does_not_increment_restored_when_restore_callback_returns_false(): void
+    {
+        DB::table('sample_guides')->insert([
+            ['slug' => 'guard-skip', 'title' => 'Skip', 'status' => 'draft'],
+            ['slug' => 'guard-ok', 'title' => 'Ok', 'status' => 'archived'],
+        ]);
+
+        UrlGovernance::registerEloquent(
+            model: SampleGuideModel::class,
+            findByPath: fn (string $p) => str_starts_with($p, '/guides/')
+                ? SampleGuideModel::query()->where('slug', trim(substr($p, 8), '/'))->first()
+                : null,
+            isLive: fn (SampleGuideModel $g): bool => $g->status === 'published',
+            retire: fn () => null,
+            restore: function (SampleGuideModel $g): bool {
+                if ($g->status !== 'archived') {
+                    return false;
+                }
+                DB::table('sample_guides')->where('id', $g->id)->update(['status' => 'published']);
+
+                return true;
+            },
+        );
+
+        $ruleSkip = UrlRule::create(['source_path' => '/guides/guard-skip', 'status_code' => 410]);
+        $resSkip = UrlGovernance::revokeRules([$ruleSkip], [
+            'restore_content'  => true,
+            'rebuild_sitemap'  => false,
+            'purge_edge_cache' => false,
+        ]);
+        $this->assertSame(1, $resSkip['revoked']);
+        $this->assertSame(0, $resSkip['restored']);
+        $this->assertSame('draft', DB::table('sample_guides')->where('slug', 'guard-skip')->value('status'));
+
+        // 批量混合场景：1 条返回 false、1 条返回 true -> revoked=2, restored=1
+        $ruleSkip2 = UrlRule::create(['source_path' => '/guides/guard-skip', 'status_code' => 410]);
+        $ruleOk = UrlRule::create(['source_path' => '/guides/guard-ok', 'status_code' => 410]);
+        $resMix = UrlGovernance::revokeRules([$ruleSkip2, $ruleOk], [
+            'restore_content'  => true,
+            'rebuild_sitemap'  => false,
+            'purge_edge_cache' => false,
+        ]);
+        $this->assertSame(2, $resMix['revoked']);
+        $this->assertSame(1, $resMix['restored']);
+        $this->assertSame('published', DB::table('sample_guides')->where('slug', 'guard-ok')->value('status'));
+    }
+
+    public function test_preview_link_rewrite_excludes_retiring_sources_and_matches_apply_counts(): void
+    {
+        DB::table('sample_guides')->insert([
+            [
+                'slug'      => 'retiring-301',
+                'title'     => 'Retiring 301',
+                'body_html' => '<p>Links to <a href="/guides/retiring-410">gone</a> and <a href="/guides/retiring-301">self</a>.</p>',
+                'status'    => 'published',
+            ],
+            [
+                'slug'      => 'retiring-410',
+                'title'     => 'Retiring 410',
+                'body_html' => '<p>Links to <a href="/guides/retiring-301">old 301</a>.</p>',
+                'status'    => 'published',
+            ],
+            [
+                'slug'      => 'kept-target',
+                'title'     => 'Kept Target',
+                'body_html' => '<p>Clean target.</p>',
+                'status'    => 'published',
+            ],
+            [
+                'slug'      => 'kept-linker',
+                'title'     => 'Kept Linker',
+                'body_html' => '<p>See <a href="/guides/retiring-301">moved</a> and <a href="/guides/retiring-410">gone</a>.</p>',
+                'status'    => 'published',
+            ],
+        ]);
+
+        UrlGovernance::registerEloquent(
+            model: SampleGuideModel::class,
+            findByPath: fn (string $p) => str_starts_with($p, '/guides/')
+                ? SampleGuideModel::query()->where('slug', trim(substr($p, 8), '/'))->first()
+                : null,
+            isLive: fn (SampleGuideModel $g): bool => $g->status === 'published',
+            retire: fn (SampleGuideModel $g) => DB::table('sample_guides')->where('id', $g->id)->update(['status' => 'archived']),
+            htmlColumn: 'body_html',
+            liveQuery: fn ($q) => $q->where('status', 'published'),
+            pathOf: fn (object $row): string => '/guides/'.$row->slug,
+            selectColumns: ['slug'],
+        );
+
+        $redirects = [['source' => '/guides/retiring-301', 'target' => '/guides/kept-target']];
+        $gones = [['source' => '/guides/retiring-410', 'reason' => 'thin']];
+
+        // 1. retire_content=false 时不下线源文章，预检包含所有存活文章（3 篇）
+        $previewNoRetire = UrlGovernance::preview($redirects, $gones, ['retire_content' => false]);
+        $this->assertTrue($previewNoRetire['ok']);
+        $this->assertSame(3, $previewNoRetire['link_rewrite_records']);
+
+        // 2. 默认 retire_content=true 时，预检排除即将下线的 retiring-301 与 retiring-410，仅计入 kept-linker（1 篇）
+        $preview = UrlGovernance::preview($redirects, $gones);
+        $this->assertTrue($preview['ok']);
+        $this->assertSame(1, $preview['link_rewrite_records']);
+        $this->assertSame(1, $preview['link_rewrite_301']);
+        $this->assertSame(1, $preview['link_rewrite_410']);
+
+        // 3. 实际 apply() 的统计与预检完全一致
+        $applied = UrlGovernance::apply($redirects, $gones, [
+            'rebuild_sitemap'  => false,
+            'purge_edge_cache' => false,
+        ]);
+        $this->assertSame($preview['link_rewrite_records'], $applied['link_rewrite_records']);
+        $this->assertSame($preview['link_rewrite_301'], $applied['link_rewrite_301']);
+        $this->assertSame($preview['link_rewrite_410'], $applied['link_rewrite_410']);
     }
 
     protected function createSampleXlsx(string $path): void

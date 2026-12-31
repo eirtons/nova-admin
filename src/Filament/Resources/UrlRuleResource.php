@@ -57,6 +57,10 @@ class UrlRuleResource extends Resource
                 ->label('源 URL 或路径')
                 ->placeholder('/old-article 或 https://example.com/old-article')
                 ->required()
+                ->disabled(fn (?UrlRule $record): bool => $record !== null)
+                ->helperText(fn (?UrlRule $record): ?string => $record !== null
+                    ? '更换源路径或需联动下线/清理内链请先撤销后重新单篇处理'
+                    : null)
                 ->maxLength(320)
                 ->columnSpanFull(),
             Select::make('status_code')
@@ -129,7 +133,7 @@ class UrlRuleResource extends Resource
                     ->using(function (UrlRule $record, array $data): UrlRule {
                         try {
                             $rule = app(UrlGovernanceService::class)->saveRule(
-                                sourceInput: (string) $data['source_path'],
+                                sourceInput: (string) $record->source_path,
                                 statusCode: (int) $data['status_code'],
                                 targetInput: $data['target_path'] ?? null,
                                 reason: $data['reason'] ?? null,

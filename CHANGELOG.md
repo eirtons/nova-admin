@@ -6,6 +6,13 @@
 
 ## [未发布]
 
+## [2.19.1] - 2026-12-31
+### 修复
+- `UrlGovernanceService` 批量 `preview()` / `apply()`（及单条 `saveRule()`）抽取 `pathVariants()` 与 `upsertRuleByVariants()`，先删多余尾斜杠变体行再更新留存行以杜绝 UNIQUE 冲突；`preview()` 合并历史 `url_rules`（先剔除本批覆盖源路径）统一完成跨批多跳链自动拍平、跨库环路与历史 410 目标阻断及最终目标存活校验；历史 301 拍平与转 410 同步按路径变体匹配。
+- `UrlGovernanceService::revokeRules()` 调用 `ContentAdapter::$restore` 时仅在返回值 `!== false` 时递增 `restored` 计数，向下兼容 `void`/`null` 回调并支持宿主守卫拒绝恢复时避免通知谎报。
+- `UrlGovernanceService::runLinkRewrite()` 支持 `excludedMatchKeys` 参数，`preview()` 在 `retire_content = true` 时自动排除本批待下线源文章自身，使预检内链统计与实际 `apply()` 完全一致。
+- `UrlRuleResource` 单条编辑表单锁定 `source_path` 只读并补充操作提示，`EditAction::using` 直接读取 `$record->source_path`，避免禁用字段缺键报错。
+
 ## [2.19.0] - 2026-12-31
 ### 新增
 - `UrlGovernanceService`（及 `UrlGovernance` Facade）新增 `isGoverned(string $pathOrUrl): bool` 与请求内规则映射缓存（`forgetCache()` 同步清空）；`SitemapService::generate()` 复用 `isGoverned()` 统一过滤已治理路径。

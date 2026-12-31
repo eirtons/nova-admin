@@ -47,7 +47,7 @@ class UrlGovernanceService
      * @param  (Closure(object): ?string)|null  $pathOf
      * @param  array<int, string>  $selectColumns
      * @param  (Closure(array<int, int|string>, array{records: int, links_301: int, links_410: int}): void)|null  $afterLinkRewrite
-     * @param  (Closure(mixed, UrlRule): void)|null  $restore
+     * @param  (Closure(mixed, UrlRule): (bool|void))|null  $restore
      */
     public function registerEloquent(
         string $model,
@@ -232,7 +232,7 @@ class UrlGovernanceService
                     if ($ignoreId !== null && (int) $existing->id === $ignoreId) {
                         continue;
                     }
-                    if ($ignoreId === null && $existingKey === $sourceKey) {
+                    if ($existingKey === $sourceKey) {
                         continue;
                     }
                     $existingByKey[$existingKey] = [
@@ -271,20 +271,8 @@ class UrlGovernanceService
                 $target = $cursor;
             }
 
-            $sourceVariants = array_values(array_unique(array_filter([
-                $source,
-                UrlRule::normalizePath($source, false),
-                UrlRule::normalizePath($source, true),
-            ])));
-
-            $rule = $ignoreId
-                ? UrlRule::query()->findOrFail($ignoreId)
-                : (UrlRule::query()->whereIn('source_path', $sourceVariants)->first() ?? new UrlRule);
-            $rule->source_path = $source;
-            $rule->status_code = $statusCode;
-            $rule->target_path = $target;
-            $rule->reason = $reason !== null && trim($reason) !== '' ? trim($reason) : null;
-            $rule->save();
+            $sourceVariants = $this->pathVariants($source);
+            $rule = $this->upsertRuleByVariants($source, $statusCode, $target, $reason, $ignoreId);
 
             // 拍平已有指向该源路径的 301 规则（兼容历史带/不带尾斜杠写法）
             if ($statusCode === UrlRule::STATUS_REDIRECT && $target !== null) {
@@ -353,8 +341,9 @@ class UrlGovernanceService
                     $revoked++;
 
                     if ($restoreContent && ($found = $this->locateContent($rule->source_path)) !== null && $found['adapter']->restore !== null) {
-                        ($found['adapter']->restore)($found['record'], $rule);
-                        $restored++;
+                        if (($found['adapter']->restore)($found['record'], $rule) !== false) {
+                            $restored++;
+                        }
                     }
                 }
             });
@@ -466,43 +455,128 @@ class UrlGovernanceService
             $warnings[] = '清单包含与当前站点（'.$appHost.'）不一致的域名：'.implode('、', array_keys($foreignHosts)).'，请确认未上传错站点。';
         }
 
-        // 检查同批内部链式跳转与环
+        // 合并历史 url_rules（先剔除本批覆盖的所有 301/410 源路径）与本批规则，统一做同批与跨批链式解析
+        $batchSourceKeys = [];
+        $effectiveByKey = [];
         foreach ($redirects as $source => $entry) {
-            $visited = [$source => true];
-            $cursor = $entry['target'];
-            $hops = 0;
-            while (isset($redirects[$cursor])) {
-                if (isset($visited[$cursor])) {
-                    $errors[] = "301 存在循环跳转：{$source} → {$cursor}";
-                    break;
-                }
-                $visited[$cursor] = true;
-                $cursor = $redirects[$cursor]['target'];
-                $hops++;
+            $sourceKey = UrlRule::matchKey($source);
+            if ($sourceKey !== null) {
+                $batchSourceKeys[$sourceKey] = true;
+                $effectiveByKey[$sourceKey] = [
+                    'code'   => UrlRule::STATUS_REDIRECT,
+                    'target' => $entry['target'],
+                    'batch'  => true,
+                ];
             }
-            if ($hops > 0 && ! isset($visited[$cursor])) {
-                $warnings[] = "已自动拍平同批多跳链：{$source} → {$cursor}";
-                $redirects[$source]['target'] = $cursor;
-            }
-            if (isset($gones[$redirects[$source]['target']])) {
-                $errors[] = "301 目标同时位于 410 下线清单中：{$source} → {$redirects[$source]['target']}";
+        }
+        foreach ($gones as $source => $_) {
+            $sourceKey = UrlRule::matchKey($source);
+            if ($sourceKey !== null) {
+                $batchSourceKeys[$sourceKey] = true;
+                $effectiveByKey[$sourceKey] = [
+                    'code'   => UrlRule::STATUS_GONE,
+                    'target' => null,
+                    'batch'  => true,
+                ];
             }
         }
 
-        // 统计历史 url_rules 中将被拍平的旧跳转
+        if (Schema::hasTable('url_rules')) {
+            foreach (UrlRule::query()->orderBy('id')->get(['source_path', 'status_code', 'target_path']) as $existing) {
+                $existingKey = UrlRule::matchKey($existing->source_path);
+                if ($existingKey === null || isset($batchSourceKeys[$existingKey])) {
+                    continue;
+                }
+                $effectiveByKey[$existingKey] = [
+                    'code'   => (int) $existing->status_code,
+                    'target' => filled($existing->target_path) ? UrlRule::normalizePath((string) $existing->target_path) : null,
+                    'batch'  => false,
+                ];
+            }
+        }
+
+        foreach ($redirects as $source => $entry) {
+            $sourceKey = UrlRule::matchKey($source);
+            $visited = $sourceKey !== null ? [$sourceKey => true] : [];
+            $cursor = $entry['target'];
+            $hops = 0;
+            $crossedHistory = false;
+            $hasError = false;
+
+            while (true) {
+                $cursorKey = UrlRule::matchKey($cursor);
+                if ($cursorKey === null) {
+                    break;
+                }
+                if (isset($visited[$cursorKey])) {
+                    $errors[] = "301 存在循环跳转：{$source} → {$cursor}";
+                    $hasError = true;
+                    break;
+                }
+                if (! isset($effectiveByKey[$cursorKey])) {
+                    break;
+                }
+
+                $next = $effectiveByKey[$cursorKey];
+                if ($next['code'] === UrlRule::STATUS_GONE) {
+                    $errors[] = $next['batch']
+                        ? "301 目标同时位于 410 下线清单中：{$source} → {$cursor}"
+                        : "301 目标路径已被标记为 410 下线，不能指向死链：{$source} → {$cursor}";
+                    $hasError = true;
+                    break;
+                }
+
+                if ($next['code'] === UrlRule::STATUS_REDIRECT && filled($next['target'])) {
+                    $visited[$cursorKey] = true;
+                    if (! $next['batch']) {
+                        $crossedHistory = true;
+                    }
+                    $cursor = (string) $next['target'];
+                    $hops++;
+                    continue;
+                }
+
+                break;
+            }
+
+            if (! $hasError && $hops > 0) {
+                $warnings[] = $crossedHistory
+                    ? "已自动拍平跨批多跳链：{$source} → {$cursor}"
+                    : "已自动拍平同批多跳链：{$source} → {$cursor}";
+                $redirects[$source]['target'] = $cursor;
+            }
+        }
+
+        // 统计历史 url_rules 中将被拍平的旧跳转（按路径变体匹配，兼容历史无尾斜杠记录）
         $flattenRedirectCount = 0;
         $convertToGoneCount = 0;
         if (Schema::hasTable('url_rules')) {
             if ($redirects !== []) {
+                $redirectSourceVariants = [];
+                foreach (array_keys($redirects) as $src) {
+                    foreach ($this->pathVariants($src) as $variant) {
+                        $redirectSourceVariants[$variant] = true;
+                    }
+                }
+                $variantList = array_keys($redirectSourceVariants);
                 $flattenRedirectCount = UrlRule::query()
                     ->where('status_code', UrlRule::STATUS_REDIRECT)
-                    ->whereIn('target_path', array_keys($redirects))
+                    ->whereIn('target_path', $variantList)
+                    ->whereNotIn('source_path', $variantList)
                     ->count();
             }
             if ($gones !== []) {
+                $goneSourceVariants = [];
+                foreach (array_keys($gones) as $src) {
+                    foreach ($this->pathVariants($src) as $variant) {
+                        $goneSourceVariants[$variant] = true;
+                    }
+                }
+                $variantList = array_keys($goneSourceVariants);
                 $convertToGoneCount = UrlRule::query()
                     ->where('status_code', UrlRule::STATUS_REDIRECT)
-                    ->whereIn('target_path', array_keys($gones))
+                    ->whereIn('target_path', $variantList)
+                    ->whereNotIn('source_path', $variantList)
                     ->count();
             }
         }
@@ -535,14 +609,15 @@ class UrlGovernanceService
             $errors[] = "301 目标内容不存在或未上线：{$missingTarget}";
         }
 
-        // 预检正文内链影响
+        // 预检正文内链影响（下线源内容时同步排除本批待下线文章自身，与 apply() 保持一致）
         $linkStats = ['records' => 0, 'links_301' => 0, 'links_410' => 0];
         if ($rewriteLinks && ($redirects !== [] || $gones !== [])) {
             $redirectMap = [];
             foreach ($redirects as $s => $e) {
                 $redirectMap[$s] = $e['target'];
             }
-            $linkStats = $this->runLinkRewrite($redirectMap, array_keys($gones), dryRun: true);
+            $excludedMatchKeys = $retireContent ? $batchSourceKeys : [];
+            $linkStats = $this->runLinkRewrite($redirectMap, array_keys($gones), dryRun: true, excludedMatchKeys: $excludedMatchKeys);
         }
 
         return [
@@ -619,22 +694,14 @@ class UrlGovernanceService
                     $reason = $entry['reason'] ?? "301 合并至 {$target}";
                     $redirectMap[$source] = $target;
 
-                    DB::table('url_rules')->updateOrInsert(
-                        ['source_path' => $source],
-                        [
-                            'status_code' => UrlRule::STATUS_REDIRECT,
-                            'target_path' => $target,
-                            'reason'      => $reason,
-                            'updated_at'  => $now,
-                            'created_at'  => $now,
-                        ]
-                    );
+                    $sourceVariants = $this->pathVariants($source);
+                    $this->upsertRuleByVariants($source, UrlRule::STATUS_REDIRECT, $target, $reason);
 
-                    // 拍平历史上指向该源路径的 301，保持严格单跳
+                    // 拍平历史上指向该源路径的 301（兼容历史带/不带尾斜杠写法），保持严格单跳
                     $flattenedHistory += DB::table('url_rules')
                         ->where('status_code', UrlRule::STATUS_REDIRECT)
-                        ->where('target_path', $source)
-                        ->where('source_path', '!=', $source)
+                        ->whereIn('target_path', $sourceVariants)
+                        ->whereNotIn('source_path', $sourceVariants)
                         ->update(['target_path' => $target, 'updated_at' => $now]);
 
                     if ($retireContent && ($found = $this->locateContent($source)) !== null) {
@@ -649,21 +716,14 @@ class UrlGovernanceService
                     $reason = $entry['reason'] ?? '410 下线';
                     $gonePaths[] = $source;
 
-                    DB::table('url_rules')->updateOrInsert(
-                        ['source_path' => $source],
-                        [
-                            'status_code' => UrlRule::STATUS_GONE,
-                            'target_path' => null,
-                            'reason'      => $reason,
-                            'updated_at'  => $now,
-                            'created_at'  => $now,
-                        ]
-                    );
+                    $sourceVariants = $this->pathVariants($source);
+                    $this->upsertRuleByVariants($source, UrlRule::STATUS_GONE, null, $reason);
 
-                    // 历史上指向该 410 路径的 301 一并转为 410，杜绝死跳转
+                    // 历史上指向该 410 路径的 301 一并转为 410（兼容历史带/不带尾斜杠写法），杜绝死跳转
                     $convertedHistory += DB::table('url_rules')
                         ->where('status_code', UrlRule::STATUS_REDIRECT)
-                        ->where('target_path', $source)
+                        ->whereIn('target_path', $sourceVariants)
+                        ->whereNotIn('source_path', $sourceVariants)
                         ->update([
                             'status_code' => UrlRule::STATUS_GONE,
                             'target_path' => null,
@@ -717,6 +777,72 @@ class UrlGovernanceService
         ];
     }
 
+    /**
+     * 返回路径的规范变体（原始值、无尾斜杠、带尾斜杠去重），兼容历史规则表存量写法。
+     *
+     * @return list<string>
+     */
+    protected function pathVariants(string $path): array
+    {
+        return array_values(array_unique(array_filter(
+            [
+                $path,
+                UrlRule::normalizePath($path, false),
+                UrlRule::normalizePath($path, true),
+            ],
+            static fn (?string $v): bool => $v !== null && $v !== '',
+        )));
+    }
+
+    /**
+     * 按路径变体去重并写入/更新规则，避免历史无尾斜杠记录与规范路径并存或触发 UNIQUE 冲突。
+     */
+    protected function upsertRuleByVariants(
+        string $source,
+        int $statusCode,
+        ?string $target,
+        ?string $reason,
+        ?int $ignoreId = null,
+    ): UrlRule {
+        $variants = $this->pathVariants($source);
+        $normalizedReason = $reason !== null && trim($reason) !== '' ? trim($reason) : null;
+
+        if ($ignoreId !== null) {
+            $rule = UrlRule::query()->findOrFail($ignoreId);
+            UrlRule::query()
+                ->whereIn('source_path', $variants)
+                ->where('id', '!=', $rule->id)
+                ->delete();
+        } else {
+            $matches = UrlRule::query()
+                ->whereIn('source_path', $variants)
+                ->orderBy('id')
+                ->get();
+
+            if ($matches->isNotEmpty()) {
+                $rule = $matches->firstWhere('source_path', $source) ?? $matches->first();
+                $duplicateIds = $matches
+                    ->where('id', '!=', $rule->id)
+                    ->pluck('id')
+                    ->all();
+
+                if ($duplicateIds !== []) {
+                    UrlRule::query()->whereIn('id', $duplicateIds)->delete();
+                }
+            } else {
+                $rule = new UrlRule;
+            }
+        }
+
+        $rule->source_path = $source;
+        $rule->status_code = $statusCode;
+        $rule->target_path = $statusCode === UrlRule::STATUS_REDIRECT ? $target : null;
+        $rule->reason = $normalizedReason;
+        $rule->save();
+
+        return $rule;
+    }
+
     /** @return ?array{adapter: ContentAdapter, record: mixed} */
     protected function locateContent(string $path): ?array
     {
@@ -735,6 +861,7 @@ class UrlGovernanceService
      *
      * @param  array<string, string>  $redirectMap  source_path => target_path
      * @param  list<string>  $gonePaths
+     * @param  array<string, bool>  $excludedMatchKeys  预检时排除本批待下线源内容自身
      * @return array{
      *     records: int,
      *     links_301: int,
@@ -742,7 +869,7 @@ class UrlGovernanceService
      *     after_callbacks: list<array{callback: Closure, ids: list<int|string>, stats: array{records: int, links_301: int, links_410: int}}>
      * }
      */
-    protected function runLinkRewrite(array $redirectMap, array $gonePaths, bool $dryRun): array
+    protected function runLinkRewrite(array $redirectMap, array $gonePaths, bool $dryRun, array $excludedMatchKeys = []): array
     {
         $totals = ['records' => 0, 'links_301' => 0, 'links_410' => 0];
         $afterCallbacks = [];
@@ -816,6 +943,7 @@ class UrlGovernanceService
                 $adapter,
                 $redirectLookup,
                 $goneLookup,
+                $excludedMatchKeys,
                 $baseHost,
                 $dryRun,
                 &$totals,
@@ -833,6 +961,10 @@ class UrlGovernanceService
                     if ($adapter->pathOf !== null) {
                         $selfPath = ($adapter->pathOf)($row);
                         $selfKey = is_string($selfPath) ? UrlRule::matchKey($selfPath) : null;
+                    }
+
+                    if ($selfKey !== null && isset($excludedMatchKeys[$selfKey])) {
+                        continue;
                     }
 
                     $hit301 = 0;
