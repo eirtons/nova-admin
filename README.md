@@ -351,6 +351,33 @@ GPT 要求 slot 定义早于 `enableServices`，即 `global_head` 放最后—�
 - **简单业务配置**：直接走 `site_configs` 键值（`SiteConfig::set`），无需建表。
 - **定制包页面视图**：发布 `vendor:publish --tag=nova-admin-views` 后修改 Blade。
 
+### 宿主防重复实现测试
+
+在宿主的 `tests/Unit/NovaPackageBoundaryTest.php` 加入以下测试。它随 `php artisan test` 执行，也可单独运行 `php artisan test --filter NovaPackageBoundaryTest`。测试使用 PHPUnit 11 开发环境中的 `nikic/php-parser` 5.x，生产请求不会加载检查器。
+
+```php
+<?php
+
+namespace Tests\Unit;
+
+use Inova\NovaAdmin\Testing\PackageBoundary;
+use PHPUnit\Framework\TestCase;
+
+class NovaPackageBoundaryTest extends TestCase
+{
+    public function test_host_does_not_duplicate_nova_package_rules(): void
+    {
+        $issues = PackageBoundary::violations(dirname(__DIR__, 2));
+
+        $this->assertSame([], $issues, implode("\n", $issues));
+    }
+}
+```
+
+检查器读取 `app/`、`routes/`、两个包对应的配置文件和默认 500 页，按宿主实际依赖启用改写检查。它会报告文件与行号，覆盖 URL 治理写入、模型事件、定时上线、已知纯转发包装及重复枚举。历史迁移、测试夹具和业务自定义视图不参与检查。
+
+整段复制检测对照本机 Composer 安装的包源码。方法体至少 50 个有效 PHP 词法单元，数组至少 10 项，忽略空白和注释。改名、改写或拆分后的等价逻辑仍需代码审查。遇到误报时，在包内补正反例并缩小规则范围，避免在宿主另设豁免清单。
+
 ---
 
 ## 生产部署 / 升级
