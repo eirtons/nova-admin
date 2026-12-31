@@ -494,7 +494,7 @@ class UrlGovernanceService
 
         $sitemapMessage = null;
         if ($rebuildSitemap && SiteOpsPage::shouldShowRebuildSitemap()) {
-            $sitemapMessage = SiteOpsPage::runRebuildSitemap();
+            $sitemapMessage = SiteOpsPage::runRebuildSitemap(purgeEdgeCache: ! $purgeEdgeCache);
         }
 
         $cdnPurged = false;

@@ -18,6 +18,7 @@ use Filament\Tables\Contracts\HasTable;
 use Filament\Tables\Table;
 use Illuminate\Support\Carbon;
 use Inova\NovaAdmin\Jobs\RunScheduledCommand;
+use Inova\NovaAdmin\Services\EdgeCacheService;
 use Inova\NovaAdmin\Services\ScheduleMonitor;
 use Inova\NovaAdmin\Services\SitemapService;
 use UnitEnum;
@@ -77,7 +78,7 @@ class SiteOpsPage extends Page implements HasActions, HasSchemas, HasTable
     }
 
     /** 执行已注册的 Sitemap 重建回调或包内 SitemapService，供计划任务与 URL 治理共用。 */
-    public static function runRebuildSitemap(): string
+    public static function runRebuildSitemap(bool $purgeEdgeCache = true): string
     {
         if (self::$rebuildSitemapUsing !== null) {
             $result = (self::$rebuildSitemapUsing)();
@@ -87,6 +88,10 @@ class SiteOpsPage extends Page implements HasActions, HasSchemas, HasTable
 
         $svc = app(SitemapService::class);
         $count = $svc->rebuild();
+
+        if ($purgeEdgeCache) {
+            app(EdgeCacheService::class)->purgeUrls([$svc->url()], 'sitemap');
+        }
 
         return "Sitemap 已重建（{$count} 个 URL）";
     }

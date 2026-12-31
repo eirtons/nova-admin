@@ -8,7 +8,10 @@ use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Inova\NovaAdmin\Facades\Sitemap;
+use Inova\NovaAdmin\Facades\UrlGovernance;
+use Inova\NovaAdmin\Filament\Pages\SiteOpsPage;
 use Inova\NovaAdmin\Models\StaticPage;
+use Inova\NovaAdmin\Models\UrlRule;
 use Inova\NovaAdmin\NovaAdminServiceProvider;
 use Inova\NovaAdmin\Services\SitemapService;
 use Livewire\LivewireServiceProvider;
@@ -292,5 +295,64 @@ class SitemapServiceTest extends TestCase
 
         $this->assertStringContainsString('<loc>https://example.com</loc>', Sitemap::xml());
         $this->assertSame(1, Sitemap::rebuild());
+    }
+
+    public function test_excludes_urls_matched_by_url_rules_regardless_of_trailing_slash_or_case(): void
+    {
+        UrlRule::create([
+            'source_path' => '/articles/retired-story',
+            'status_code' => UrlRule::STATUS_GONE,
+            'reason' => '410 test',
+        ]);
+        UrlRule::create([
+            'source_path' => '/articles/merged-story',
+            'status_code' => UrlRule::STATUS_REDIRECT,
+            'target_path' => '/articles/kept-story',
+            'reason' => '301 test',
+        ]);
+        UrlGovernance::forgetCache();
+
+        Sitemap::register(fn () => [
+            '/articles/kept-story/',
+            '/articles/retired-story/',
+            'https://example.com/Articles/Merged-Story/',
+        ]);
+
+        $this->assertSame([
+            'https://example.com',
+            'https://example.com/articles/kept-story/',
+        ], $this->extractLocs(Sitemap::build()));
+
+        // 关闭 url_governance 时不做过滤
+        config(['nova-admin.url_governance.enabled' => false]);
+        $this->assertSame([
+            'https://example.com',
+            'https://example.com/articles/kept-story/',
+            'https://example.com/articles/retired-story/',
+            'https://example.com/Articles/Merged-Story/',
+        ], $this->extractLocs(Sitemap::build()));
+    }
+
+    public function test_site_ops_run_rebuild_sitemap_purges_sitemap_url_edge_cache_by_default(): void
+    {
+        $this->app['env'] = 'production';
+        config([
+            'nova-admin.cloudflare.api_token' => 'tok',
+            'nova-admin.cloudflare.zone_id' => 'zone123',
+        ]);
+        Http::fake(['api.cloudflare.com/*' => Http::response(['success' => true])]);
+        SiteOpsPage::rebuildSitemapUsing(null);
+
+        $message = SiteOpsPage::runRebuildSitemap();
+
+        $this->assertStringContainsString('Sitemap 已重建（1 个 URL）', $message);
+        Http::assertSentCount(1);
+        Http::assertSent(fn ($request) => $request->url() === 'https://api.cloudflare.com/client/v4/zones/zone123/purge_cache'
+            && $request['files'] === ['https://example.com/sitemap.xml']
+            && ! isset($request['hosts']));
+
+        // 显式跳过清边缘缓存时（例如 URL 治理随后会清整站）不再重复请求 Cloudflare
+        SiteOpsPage::runRebuildSitemap(purgeEdgeCache: false);
+        Http::assertSentCount(1);
     }
 }

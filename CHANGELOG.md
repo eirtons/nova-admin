@@ -6,6 +6,11 @@
 
 ## [未发布]
 
+## [2.18.5] - 2026-12-31
+### 优化
+- `SitemapService::generate()` 在 `url_governance.enabled` 开启时按 `url_rules` 规则映射自动过滤已登记的 301 / 410 路径（忽略大小写与尾斜杠差异），防止宿主未注册内容适配器或仅写单条规则时 Sitemap 与重定向/下线状态冲突。
+- `SiteOpsPage::runRebuildSitemap()` 走包内 `SitemapService` 时默认同步调用 `EdgeCacheService::purgeUrls()` 单点清理 `/sitemap.xml` 边缘缓存；`UrlGovernanceService::apply()` 在后续执行整站清缓存时传入 `purgeEdgeCache: false` 避免重复请求 Cloudflare。
+
 ## [2.18.4] - 2026-12-30
 ### 修复
 - `RecordsGoneOnDelete::isLiveForUrlGovernance()` 兼容 PHP 原生 `\BackedEnum` 解包，修复宿主模型将 `status` cast 为枚举后删除已发布内容时因严格字符串比较恒为 `false` 而静默跳过 410 `url_rules` 写入的问题，并同步更新 `UrlGovernanceTest` 示例与回归测试。
