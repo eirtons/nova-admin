@@ -6,6 +6,11 @@
 
 ## [未发布]
 
+## [2.20.0] - 2026-12-31
+### 新增
+- URL 治理服务及其 Facade 开放 `pathVariants()`、`removeSourceRules()` 和 `removeRedirectsTargeting()`，恢复内容和清理历史跳转时统一处理尾斜杠变体。
+- `UrlRule::invalidate()` 统一处理模型变更和批量清理后的缓存失效，沿用静默批处理约定。
+
 ## [2.19.2] - 2026-12-31
 ### 修复
 - `UrlGovernanceService`（及 `UrlGovernance` Facade）下沉 `recordGone(string|iterable $paths, string $reason = 'deleted')`：按 `pathVariants()` 跳过已有 301 规则（含历史无尾斜杠变体）、批量写入 410 并同步将指向这些路径的历史 301 规则转为 410，全程尊重 `UrlRule::$muted` 并统一失效规则缓存；`RecordsGoneOnDelete` 直接复用该方法，消除删稿遗留 `301 → 410` 死跳转与宿主重复补偿代码。

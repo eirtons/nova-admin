@@ -79,6 +79,25 @@ class UrlGovernanceTest extends TestCase
         parent::tearDown();
     }
 
+    public function test_path_cleanup_distinguishes_source_rules_and_incoming_redirects(): void
+    {
+        DB::table('url_rules')->insert([
+            ['source_path' => '/page', 'status_code' => 410, 'target_path' => null],
+            ['source_path' => '/page/', 'status_code' => 410, 'target_path' => null],
+            ['source_path' => '/old', 'status_code' => 301, 'target_path' => '/page/'],
+            ['source_path' => '/other', 'status_code' => 301, 'target_path' => '/keep'],
+        ]);
+        $this->assertTrue(UrlGovernance::isGoverned('/page'));
+        $this->assertSame(0, UrlGovernance::removeSourceRules('/'));
+        $this->assertSame(2, UrlGovernance::removeSourceRules('https://demo.example.com/Page?ref=1'));
+        $this->assertFalse(UrlGovernance::isGoverned('/page/'));
+        $this->assertTrue(UrlGovernance::isGoverned('/old'));
+        $this->assertSame(1, UrlGovernance::removeRedirectsTargeting('/page'));
+        $this->assertFalse(UrlGovernance::isGoverned('/old'));
+        $this->assertSame(0, UrlGovernance::removeRedirectsTargeting('/page/'));
+        $this->assertTrue(UrlGovernance::isGoverned('/other'));
+    }
+
     public function test_plugin_registers_url_rule_resource_and_respects_disable_flag(): void
     {
         $panel = Panel::make()->id('admin');

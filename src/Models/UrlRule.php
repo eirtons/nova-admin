@@ -50,27 +50,21 @@ class UrlRule extends Model
             }
         });
 
-        static::saved(function (): void {
-            if (self::$muted) {
-                return;
-            }
-            app(UrlGovernanceService::class)->forgetCache();
-            if (config('nova-admin.sitemap.enabled', true)) {
-                app(SitemapService::class)->forget();
-            }
-            app(EdgeCacheService::class)->purgeLater('url_rule_changed');
-        });
+        static::saved(fn () => self::invalidate('url_rule_changed'));
+        static::deleted(fn () => self::invalidate('url_rule_deleted'));
+    }
 
-        static::deleted(function (): void {
-            if (self::$muted) {
-                return;
-            }
-            app(UrlGovernanceService::class)->forgetCache();
-            if (config('nova-admin.sitemap.enabled', true)) {
-                app(SitemapService::class)->forget();
-            }
-            app(EdgeCacheService::class)->purgeLater('url_rule_deleted');
-        });
+    /** 批量删除不触发模型事件，也通过同一入口失效规则、Sitemap 与边缘缓存。 */
+    public static function invalidate(string $reason): void
+    {
+        if (self::$muted) {
+            return;
+        }
+        app(UrlGovernanceService::class)->forgetCache();
+        if (config('nova-admin.sitemap.enabled', true)) {
+            app(SitemapService::class)->forget();
+        }
+        app(EdgeCacheService::class)->purgeLater($reason);
     }
 
     /**

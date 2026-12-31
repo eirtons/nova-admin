@@ -199,6 +199,45 @@ class UrlGovernanceService
         Cache::forget($key);
     }
 
+    /** 内容重新上线时只移除占用现址的规则，不触发撤销治理时的内容恢复回调。 */
+    public function removeSourceRules(string $path): int
+    {
+        return $this->removePathRules($path, false);
+    }
+
+    /** 内容临时撤回草稿时，仅清除跳向该地址的 301。 */
+    public function removeRedirectsTargeting(string $path): int
+    {
+        return $this->removePathRules($path, true);
+    }
+
+    private function removePathRules(string $path, bool $incoming): int
+    {
+        $normalized = UrlRule::normalizePath($path);
+        if ($normalized === null || $normalized === '/') {
+            return 0;
+        }
+
+        $variants = $this->pathVariants($normalized);
+        $query = UrlRule::query();
+        if ($incoming) {
+            $query->where('status_code', UrlRule::STATUS_REDIRECT)->whereIn('target_path', $variants);
+        } else {
+            $query->whereIn('source_path', $variants);
+        }
+
+        $deleted = $query->delete();
+        if ($deleted > 0) {
+            if (UrlRule::$muted) {
+                $this->forgetCache();
+            } else {
+                UrlRule::invalidate('url_rule_deleted');
+            }
+        }
+
+        return $deleted;
+    }
+
     /**
      * 单条规则写入/更新（供 Filament 表单使用），自动校验环路与 410 死链、拍平多跳链、清缓存与 CDN。
      */
@@ -882,7 +921,7 @@ class UrlGovernanceService
      *
      * @return list<string>
      */
-    protected function pathVariants(string $path): array
+    public function pathVariants(string $path): array
     {
         return array_values(array_unique(array_filter(
             [
