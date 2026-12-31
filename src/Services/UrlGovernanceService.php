@@ -747,8 +747,9 @@ class UrlGovernanceService
         $missing301Targets = [];
 
         if ($this->hasContentAdapters()) {
+            $candidates = $retireContent ? $this->retirementCandidates($redirects, $gones) : [];
             foreach ($redirects as $source => $entry) {
-                if ($retireContent && $this->locateContent($source) !== null) {
+                if (isset($candidates[$source])) {
                     $matched301Sources++;
                 }
                 if ($validateTargets) {
@@ -759,7 +760,7 @@ class UrlGovernanceService
                 }
             }
             foreach ($gones as $source => $_) {
-                if ($retireContent && $this->locateContent($source) !== null) {
+                if (isset($candidates[$source])) {
                     $matched410Sources++;
                 }
             }
@@ -848,6 +849,7 @@ class UrlGovernanceService
                 &$linkStats,
             ): void {
                 $redirectMap = [];
+                $candidates = $retireContent ? $this->retirementCandidates($plan['redirects'], $plan['gones']) : [];
 
                 foreach ($plan['redirects'] as $entry) {
                     $source = $entry['source'];
@@ -865,7 +867,8 @@ class UrlGovernanceService
                         ->whereNotIn('source_path', $sourceVariants)
                         ->update(['target_path' => $target, 'updated_at' => $now]);
 
-                    if ($retireContent && ($found = $this->locateContent($source)) !== null) {
+                    if (isset($candidates[$source])) {
+                        $found = $candidates[$source];
                         ($found['adapter']->retire)($found['record'], UrlRule::STATUS_REDIRECT, $target, $reason);
                         $retired301++;
                     }
@@ -892,7 +895,8 @@ class UrlGovernanceService
                             'updated_at'  => $now,
                         ]);
 
-                    if ($retireContent && ($found = $this->locateContent($source)) !== null) {
+                    if (isset($candidates[$source])) {
+                        $found = $candidates[$source];
                         ($found['adapter']->retire)($found['record'], UrlRule::STATUS_GONE, null, $reason);
                         $retired410++;
                     }
@@ -1004,6 +1008,41 @@ class UrlGovernanceService
         $rule->save();
 
         return $rule;
+    }
+
+    /**
+     * 在覆盖历史规则前解析源内容。宿主可能沿旧 301 找到正文，不能让新规则把目标误当成下线对象。
+     *
+     * @return array<string, array{adapter: ContentAdapter, record: mixed}>
+     */
+    private function retirementCandidates(array $redirects, array $gones): array
+    {
+        $targets = [];
+        foreach ($redirects as $entry) {
+            $targets[UrlRule::matchKey($entry['target'])] = true;
+        }
+
+        $candidates = [];
+        foreach (array_merge($redirects, $gones) as $entry) {
+            $found = $this->locateContent($entry['source']);
+            if ($found === null) {
+                continue;
+            }
+
+            $record = $found['record'];
+            if ($targets !== [] && is_object($record)) {
+                $path = method_exists($record, 'urlGovernancePath')
+                    ? $record->urlGovernancePath()
+                    : $found['adapter']->pathOf?->__invoke($record);
+                if ($path !== null && isset($targets[UrlRule::matchKey($path)])) {
+                    continue;
+                }
+            }
+
+            $candidates[$entry['source']] = $found;
+        }
+
+        return $candidates;
     }
 
     /** @return ?array{adapter: ContentAdapter, record: mixed} */

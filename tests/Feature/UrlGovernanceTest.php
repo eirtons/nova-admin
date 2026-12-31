@@ -123,6 +123,43 @@ class UrlGovernanceTest extends TestCase
         }
     }
 
+    public function test_batch_resolves_historical_aliases_before_replacing_rules_and_keeps_redirect_targets_live(): void
+    {
+        $guides = [];
+        foreach (['old', 'gone', 'new'] as $slug) {
+            $guides['/guides/'.$slug] = LifecycleGuide::create(['title' => $slug, 'slug' => $slug, 'status' => 'published']);
+            UrlGovernance::saveRule('/alias/'.$slug, 301, '/guides/'.$slug);
+        }
+        $retired = [];
+        UrlGovernance::registerEloquent(
+            model: LifecycleGuide::class,
+            findByPath: function ($path) use ($guides) {
+                $key = UrlRule::matchKey($path);
+                $target = UrlGovernance::rulesMap()[$key]['target'] ?? $path;
+
+                return $guides[UrlRule::matchKey($target)] ?? null;
+            },
+            isLive: fn () => true,
+            retire: function ($guide, $code) use (&$retired) {
+                $retired[$guide->slug] = $code;
+            },
+        );
+
+        $redirects = [
+            ['source' => '/alias/old', 'target' => '/guides/new'],
+            ['source' => '/alias/new', 'target' => '/guides/new/'],
+        ];
+        $gones = [['source' => '/alias/gone']];
+        $options = ['rebuild_sitemap' => false, 'purge_edge_cache' => false];
+        $plan = UrlGovernance::preview($redirects, $gones, $options);
+        $result = UrlGovernance::apply($redirects, $gones, $options);
+        $this->assertSame(['old' => 301, 'gone' => 410], $retired);
+        $this->assertSame(1, $plan['matched_301_sources']);
+        $this->assertSame(1, $plan['matched_410_sources']);
+        $this->assertSame(1, $result['retired_301']);
+        $this->assertSame(1, $result['retired_410']);
+    }
+
     public function test_historical_slash_on_html_is_found_without_changing_canonical_url(): void
     {
         $this->assertSame(['/a.html', '/a.html/'], UrlGovernance::pathVariants('/a.html'));
