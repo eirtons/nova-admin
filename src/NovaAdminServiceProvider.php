@@ -82,14 +82,16 @@ class NovaAdminServiceProvider extends ServiceProvider
      * - 列表（如 sitemap.urls、accepted_types）以宿主为准整体替换，按下标合并会错位；
      * - 宿主写空数组视为「未覆盖」，差异模板里留空的追加位不会清空包默认值；
      * - 宿主写 false 删除该键（如 'interstitial' => false 去掉包内广告位），
-     *   但包里本身是布尔值的键（enabled 之类），false 就是普通的关闭。
+     *   但包里本身是布尔值或可空布尔（null）的键，false 就是普通的关闭/显式声明。
      */
     public static function mergeConfig(array $base, array $override): array
     {
         foreach ($override as $key => $value) {
-            $baseValue = $base[$key] ?? null;
+            $existsInBase = array_key_exists($key, $base);
+            $baseValue = $existsInBase ? $base[$key] : null;
+            $isBoolOrNullable = $existsInBase && (is_bool($baseValue) || $baseValue === null);
 
-            if ($value === false && ! is_bool($baseValue)) {
+            if ($value === false && ! $isBoolOrNullable) {
                 unset($base[$key]);
             } elseif (is_array($value) && is_array($baseValue)) {
                 if ($value === []) {

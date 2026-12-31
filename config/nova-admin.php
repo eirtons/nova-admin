@@ -346,11 +346,13 @@ return [
     | 无需改动后台页面即可联动下线旧内容并清理保留正文内链。
     */
     'url_governance' => [
-        'enabled'           => true,
-        'trailing_slash'    => false,
-        'cache_key'         => 'nova_admin:url_rules',
-        'error_410_view'    => 'nova-admin::errors.410',
-        'excluded_prefixes' => ['admin', 'livewire', 'vendor', 'build', 'storage', 'images', 'up'],
+        'enabled'                 => true,
+        'trailing_slash'          => false,
+        // null = 按 app/Models 自动检测是否需接入 ContentAdapter；无本地内容表站可显式设 false 静音 doctor 告警
+        'expect_content_adapters' => null,
+        'cache_key'               => 'nova_admin:url_rules',
+        'error_410_view'          => 'nova-admin::errors.410',
+        'excluded_prefixes'       => ['admin', 'livewire', 'vendor', 'build', 'storage', 'images', 'up'],
     ],
 
     /*

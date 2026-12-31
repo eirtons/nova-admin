@@ -355,4 +355,50 @@ class SitemapServiceTest extends TestCase
         SiteOpsPage::runRebuildSitemap(purgeEdgeCache: false);
         Http::assertSentCount(1);
     }
+
+    public function test_custom_rebuild_sitemap_callback_auto_purges_unless_managed_by_host(): void
+    {
+        $this->app['env'] = 'production';
+        config([
+            'nova-admin.cloudflare.api_token' => 'tok',
+            'nova-admin.cloudflare.zone_id' => 'zone123',
+        ]);
+        Http::fake(['api.cloudflare.com/*' => Http::response(['success' => true])]);
+
+        try {
+            // 1. 兼容旧版 0 参回调 + 默认 managesEdgeCache=false：自动兜底清 /sitemap.xml
+            SiteOpsPage::rebuildSitemapUsing(fn () => '自建完成');
+            $this->assertTrue(SiteOpsPage::hasCustomRebuildSitemap());
+            $this->assertSame('自建完成', SiteOpsPage::runRebuildSitemap());
+            Http::assertSentCount(1);
+            Http::assertSent(fn ($request) => $request['files'] === ['https://example.com/sitemap.xml']);
+
+            // purgeEdgeCache=false 时跳过兜底清理（防与 URL 治理整站清缓存重复）
+            SiteOpsPage::runRebuildSitemap(purgeEdgeCache: false);
+            Http::assertSentCount(1);
+
+            // 2. 1 参回调透传 $purgeEdgeCache，且 managesEdgeCache=true 时由宿主自管，包层不重复清
+            $received = [];
+            SiteOpsPage::rebuildSitemapUsing(function (bool $purge) use (&$received): string {
+                $received[] = $purge;
+
+                return '分片重建完成';
+            }, managesEdgeCache: true);
+
+            $this->assertSame('分片重建完成', SiteOpsPage::runRebuildSitemap(true));
+            $this->assertSame('分片重建完成', SiteOpsPage::runRebuildSitemap(false));
+            $this->assertSame([true, false], $received);
+            Http::assertSentCount(1);
+
+            // 3. 传 null 同步重置 managesEdgeCache 标记
+            SiteOpsPage::rebuildSitemapUsing(null, true);
+            $this->assertFalse(SiteOpsPage::hasCustomRebuildSitemap());
+
+            SiteOpsPage::rebuildSitemapUsing(fn () => '');
+            $this->assertSame('Sitemap 已重建', SiteOpsPage::runRebuildSitemap(true));
+            Http::assertSentCount(2);
+        } finally {
+            SiteOpsPage::rebuildSitemapUsing(null);
+        }
+    }
 }

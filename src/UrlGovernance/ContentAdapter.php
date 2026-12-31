@@ -23,6 +23,8 @@ class ContentAdapter
      * @param  (Closure(\Illuminate\Database\Query\Builder): void)|null  $liveQuery  过滤仍在库存活的内容行
      * @param  (Closure(object): ?string)|null  $pathOf  返回单行规范化路径，用于防止 301 改写后生成自链
      * @param  array<int, string>  $selectColumns  查询行时需要附带的列（供 pathOf 使用）
+     * @param  (Closure(array<int, int|string>, array{records: int, links_301: int, links_410: int}): void)|null  $afterLinkRewrite  事务提交后且本适配器实际改写 ≥1 条记录时触发，供宿主精准清正文渲染缓存
+     * @param  (Closure(mixed, \Inova\NovaAdmin\Models\UrlRule): void)|null  $restore  撤销 301 / 410 规则时联动恢复站内对应内容
      */
     public function __construct(
         public readonly string $name,
@@ -37,6 +39,8 @@ class ContentAdapter
         public readonly ?Closure $liveQuery = null,
         public readonly ?Closure $pathOf = null,
         public readonly array $selectColumns = [],
+        public readonly ?Closure $afterLinkRewrite = null,
+        public readonly ?Closure $restore = null,
     ) {}
 
     public function supportsLinkRewrite(): bool

@@ -4,6 +4,7 @@ namespace Inova\NovaAdmin\Models;
 
 use Illuminate\Database\Eloquent\Model;
 use Inova\NovaAdmin\Services\EdgeCacheService;
+use Inova\NovaAdmin\Services\SitemapService;
 use Inova\NovaAdmin\Services\UrlGovernanceService;
 
 class UrlRule extends Model
@@ -54,6 +55,9 @@ class UrlRule extends Model
                 return;
             }
             app(UrlGovernanceService::class)->forgetCache();
+            if (config('nova-admin.sitemap.enabled', true)) {
+                app(SitemapService::class)->forget();
+            }
             app(EdgeCacheService::class)->purgeLater('url_rule_changed');
         });
 
@@ -62,6 +66,9 @@ class UrlRule extends Model
                 return;
             }
             app(UrlGovernanceService::class)->forgetCache();
+            if (config('nova-admin.sitemap.enabled', true)) {
+                app(SitemapService::class)->forget();
+            }
             app(EdgeCacheService::class)->purgeLater('url_rule_deleted');
         });
     }

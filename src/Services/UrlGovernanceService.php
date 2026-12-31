@@ -24,6 +24,9 @@ class UrlGovernanceService
     /** @var list<ContentAdapter> */
     protected array $adapters = [];
 
+    /** @var ?array<string, array{code: int, target: ?string, source: string}> */
+    protected ?array $rulesCache = null;
+
     public function __construct(
         protected UrlRuleImportParser $parser,
     ) {}
@@ -43,6 +46,8 @@ class UrlGovernanceService
      * @param  (Closure(Builder): void)|null  $liveQuery
      * @param  (Closure(object): ?string)|null  $pathOf
      * @param  array<int, string>  $selectColumns
+     * @param  (Closure(array<int, int|string>, array{records: int, links_301: int, links_410: int}): void)|null  $afterLinkRewrite
+     * @param  (Closure(mixed, UrlRule): void)|null  $restore
      */
     public function registerEloquent(
         string $model,
@@ -55,6 +60,8 @@ class UrlGovernanceService
         ?Closure $liveQuery = null,
         ?Closure $pathOf = null,
         array $selectColumns = [],
+        ?Closure $afterLinkRewrite = null,
+        ?Closure $restore = null,
     ): void {
         $instance = new $model;
         $table = $instance->getTable();
@@ -72,6 +79,8 @@ class UrlGovernanceService
             liveQuery: $liveQuery,
             pathOf: $pathOf,
             selectColumns: $selectColumns,
+            afterLinkRewrite: $afterLinkRewrite,
+            restore: $restore,
         ));
     }
 
@@ -102,6 +111,17 @@ class UrlGovernanceService
         return false;
     }
 
+    public function supportsRestore(): bool
+    {
+        foreach ($this->adapters as $adapter) {
+            if ($adapter->restore !== null) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     public function parser(): UrlRuleImportParser
     {
         return $this->parser;
@@ -114,38 +134,73 @@ class UrlGovernanceService
      */
     public function rulesMap(): array
     {
+        if ($this->rulesCache !== null) {
+            return $this->rulesCache;
+        }
+
         $key = (string) config('nova-admin.url_governance.cache_key', 'nova_admin:url_rules');
 
-        return Cache::rememberForever($key, function (): array {
+        $map = Cache::rememberForever($key, function (): array {
             if (! Schema::hasTable('url_rules')) {
                 return [];
             }
 
-            $map = [];
+            $rules = [];
             foreach (UrlRule::query()->get(['source_path', 'status_code', 'target_path']) as $rule) {
                 $matchKey = UrlRule::matchKey($rule->source_path);
                 if ($matchKey === null) {
                     continue;
                 }
-                $map[$matchKey] = [
+                $rules[$matchKey] = [
                     'code'   => (int) $rule->status_code,
-                    'target' => $rule->target_path,
+                    'target' => filled($rule->target_path) ? UrlRule::normalizePath((string) $rule->target_path) : null,
                     'source' => $rule->source_path,
                 ];
             }
 
-            return $map;
+            return $rules;
         });
+
+        // 动态对齐当前 trailing_slash 配置，兼容存量库/旧缓存中历史写入的 target_path
+        foreach ($map as $matchKey => $entry) {
+            if (filled($entry['target'] ?? null)) {
+                $map[$matchKey]['target'] = UrlRule::normalizePath((string) $entry['target']);
+            }
+        }
+
+        return $this->rulesCache = $map;
+    }
+
+    /**
+     * 判断指定路径或完整 URL 是否已被登记为 301 / 410 治理规则（供 Sitemap 过滤等场景复用）。
+     */
+    public function isGoverned(string $pathOrUrl): bool
+    {
+        if (! config('nova-admin.url_governance.enabled', true)) {
+            return false;
+        }
+
+        $matchKey = UrlRule::matchKey($pathOrUrl);
+        if ($matchKey === null) {
+            return false;
+        }
+
+        try {
+            return isset($this->rulesMap()[$matchKey]);
+        } catch (\Throwable) {
+            return false;
+        }
     }
 
     public function forgetCache(): void
     {
+        $this->rulesCache = null;
         $key = (string) config('nova-admin.url_governance.cache_key', 'nova_admin:url_rules');
         Cache::forget($key);
     }
 
     /**
-     * 单条规则写入/更新（供 Filament 表单使用），自动拍平单跳链、清缓存与 CDN。
+     * 单条规则写入/更新（供 Filament 表单使用），自动校验环路与 410 死链、拍平多跳链、清缓存与 CDN。
      */
     public function saveRule(string $sourceInput, int $statusCode, ?string $targetInput = null, ?string $reason = null, ?int $ignoreId = null): UrlRule
     {
@@ -154,36 +209,95 @@ class UrlGovernanceService
             throw new RuntimeException('源路径无效（不能留空或为根路径 /）。');
         }
 
+        $sourceKey = UrlRule::matchKey($source);
         $target = null;
         if ($statusCode === UrlRule::STATUS_REDIRECT) {
             $target = UrlRule::normalizePath((string) $targetInput);
             if ($target === null) {
                 throw new RuntimeException('301 规则必须填写有效的目标路径。');
             }
-            if (UrlRule::matchKey($source) === UrlRule::matchKey($target)) {
+            if ($sourceKey === UrlRule::matchKey($target)) {
                 throw new RuntimeException("禁止自跳转：{$source}");
             }
         }
 
-        return DB::transaction(function () use ($source, $statusCode, $target, $reason, $ignoreId): UrlRule {
-            $rule = $ignoreId ? UrlRule::query()->findOrFail($ignoreId) : UrlRule::query()->firstOrNew(['source_path' => $source]);
+        return DB::transaction(function () use ($source, $sourceKey, $statusCode, $target, $reason, $ignoreId): UrlRule {
+            if ($statusCode === UrlRule::STATUS_REDIRECT && $target !== null) {
+                $existingByKey = [];
+                foreach (UrlRule::query()->get(['id', 'source_path', 'status_code', 'target_path']) as $existing) {
+                    $existingKey = UrlRule::matchKey($existing->source_path);
+                    if ($existingKey === null) {
+                        continue;
+                    }
+                    if ($ignoreId !== null && (int) $existing->id === $ignoreId) {
+                        continue;
+                    }
+                    if ($ignoreId === null && $existingKey === $sourceKey) {
+                        continue;
+                    }
+                    $existingByKey[$existingKey] = [
+                        'code'   => (int) $existing->status_code,
+                        'target' => filled($existing->target_path) ? UrlRule::normalizePath((string) $existing->target_path) : null,
+                    ];
+                }
+
+                $visited = [$sourceKey => true];
+                $cursor = $target;
+                while (true) {
+                    $cursorKey = UrlRule::matchKey($cursor);
+                    if ($cursorKey === null) {
+                        throw new RuntimeException('301 规则必须填写有效的目标路径。');
+                    }
+                    if (isset($visited[$cursorKey])) {
+                        throw new RuntimeException("301 存在循环跳转：{$source} → {$cursor}");
+                    }
+                    if (! isset($existingByKey[$cursorKey])) {
+                        break;
+                    }
+
+                    $next = $existingByKey[$cursorKey];
+                    if ($next['code'] === UrlRule::STATUS_GONE) {
+                        throw new RuntimeException("301 目标路径已被标记为 410 下线，不能指向死链：{$cursor}");
+                    }
+                    if ($next['code'] === UrlRule::STATUS_REDIRECT && filled($next['target'])) {
+                        $visited[$cursorKey] = true;
+                        $cursor = (string) $next['target'];
+                        continue;
+                    }
+
+                    break;
+                }
+
+                $target = $cursor;
+            }
+
+            $sourceVariants = array_values(array_unique(array_filter([
+                $source,
+                UrlRule::normalizePath($source, false),
+                UrlRule::normalizePath($source, true),
+            ])));
+
+            $rule = $ignoreId
+                ? UrlRule::query()->findOrFail($ignoreId)
+                : (UrlRule::query()->whereIn('source_path', $sourceVariants)->first() ?? new UrlRule);
             $rule->source_path = $source;
             $rule->status_code = $statusCode;
             $rule->target_path = $target;
             $rule->reason = $reason !== null && trim($reason) !== '' ? trim($reason) : null;
             $rule->save();
 
-            // 拍平已有指向该源路径的 301 规则
+            // 拍平已有指向该源路径的 301 规则（兼容历史带/不带尾斜杠写法）
             if ($statusCode === UrlRule::STATUS_REDIRECT && $target !== null) {
                 UrlRule::query()
                     ->where('status_code', UrlRule::STATUS_REDIRECT)
-                    ->where('target_path', $source)
+                    ->whereIn('target_path', $sourceVariants)
                     ->where('id', '!=', $rule->id)
                     ->update(['target_path' => $target, 'updated_at' => now()]);
             } elseif ($statusCode === UrlRule::STATUS_GONE) {
                 UrlRule::query()
                     ->where('status_code', UrlRule::STATUS_REDIRECT)
-                    ->where('target_path', $source)
+                    ->whereIn('target_path', $sourceVariants)
+                    ->where('id', '!=', $rule->id)
                     ->update(['status_code' => UrlRule::STATUS_GONE, 'target_path' => null, 'updated_at' => now()]);
             }
 
@@ -191,6 +305,87 @@ class UrlGovernanceService
 
             return $rule;
         });
+    }
+
+    /**
+     * 撤销单条或批量 301 / 410 规则，可选同步恢复站内内容并重建 Sitemap、清理边缘缓存。
+     *
+     * @param  iterable<int, UrlRule>  $rules
+     * @param  array{
+     *     restore_content?: bool,
+     *     rebuild_sitemap?: bool,
+     *     purge_edge_cache?: bool
+     * }  $options
+     * @return array{revoked: int, restored: int, sitemap_message: ?string, cdn_purged: bool}
+     */
+    public function revokeRules(iterable $rules, array $options = []): array
+    {
+        $ruleList = [];
+        foreach ($rules as $rule) {
+            if ($rule instanceof UrlRule) {
+                $ruleList[] = $rule;
+            }
+        }
+
+        if ($ruleList === []) {
+            return [
+                'revoked'         => 0,
+                'restored'        => 0,
+                'sitemap_message' => null,
+                'cdn_purged'      => false,
+            ];
+        }
+
+        $restoreContent = (bool) ($options['restore_content'] ?? true) && $this->supportsRestore();
+        $rebuildSitemap = (bool) ($options['rebuild_sitemap'] ?? true);
+        $purgeEdgeCache = (bool) ($options['purge_edge_cache'] ?? true);
+
+        $revoked = 0;
+        $restored = 0;
+
+        UrlRule::$muted = true;
+        try {
+            DB::transaction(function () use ($ruleList, $restoreContent, &$revoked, &$restored): void {
+                foreach ($ruleList as $rule) {
+                    if (! $rule->delete()) {
+                        continue;
+                    }
+                    $revoked++;
+
+                    if ($restoreContent && ($found = $this->locateContent($rule->source_path)) !== null && $found['adapter']->restore !== null) {
+                        ($found['adapter']->restore)($found['record'], $rule);
+                        $restored++;
+                    }
+                }
+            });
+        } finally {
+            UrlRule::$muted = false;
+        }
+
+        $this->forgetCache();
+
+        $sitemapMessage = null;
+        $cdnPurged = false;
+
+        if ($revoked > 0) {
+            if ($rebuildSitemap && SiteOpsPage::shouldShowRebuildSitemap()) {
+                $sitemapMessage = SiteOpsPage::runRebuildSitemap(purgeEdgeCache: ! $purgeEdgeCache);
+            } elseif (config('nova-admin.sitemap.enabled', true)) {
+                app(SitemapService::class)->forget();
+            }
+
+            if ($purgeEdgeCache) {
+                app(EdgeCacheService::class)->purgeLater('url_rule_revoked');
+                $cdnPurged = true;
+            }
+        }
+
+        return [
+            'revoked'         => $revoked,
+            'restored'        => $restored,
+            'sitemap_message' => $sitemapMessage,
+            'cdn_purged'      => $cdnPurged,
+        ];
     }
 
     /**
@@ -492,6 +687,10 @@ class UrlGovernanceService
 
         $this->forgetCache();
 
+        foreach ($linkStats['after_callbacks'] ?? [] as $item) {
+            ($item['callback'])($item['ids'], $item['stats']);
+        }
+
         $sitemapMessage = null;
         if ($rebuildSitemap && SiteOpsPage::shouldShowRebuildSitemap()) {
             $sitemapMessage = SiteOpsPage::runRebuildSitemap(purgeEdgeCache: ! $purgeEdgeCache);
@@ -536,11 +735,17 @@ class UrlGovernanceService
      *
      * @param  array<string, string>  $redirectMap  source_path => target_path
      * @param  list<string>  $gonePaths
-     * @return array{records: int, links_301: int, links_410: int}
+     * @return array{
+     *     records: int,
+     *     links_301: int,
+     *     links_410: int,
+     *     after_callbacks: list<array{callback: Closure, ids: list<int|string>, stats: array{records: int, links_301: int, links_410: int}}>
+     * }
      */
     protected function runLinkRewrite(array $redirectMap, array $gonePaths, bool $dryRun): array
     {
         $totals = ['records' => 0, 'links_301' => 0, 'links_410' => 0];
+        $afterCallbacks = [];
 
         // 以 matchKey 建立快速查找表，兼容正文中带/不带尾斜杠的链接写法
         $redirectLookup = [];
@@ -568,9 +773,25 @@ class UrlGovernanceService
 
             if ($adapter->rewriteLinks !== null) {
                 $res = ($adapter->rewriteLinks)($redirectMap, $gonePaths, $dryRun);
-                $totals['records'] += (int) ($res['records'] ?? 0);
-                $totals['links_301'] += (int) ($res['links_301'] ?? ($res['links'] ?? 0));
-                $totals['links_410'] += (int) ($res['links_410'] ?? 0);
+                $adapterStats = [
+                    'records'   => (int) ($res['records'] ?? 0),
+                    'links_301' => (int) ($res['links_301'] ?? ($res['links'] ?? 0)),
+                    'links_410' => (int) ($res['links_410'] ?? 0),
+                ];
+                $totals['records'] += $adapterStats['records'];
+                $totals['links_301'] += $adapterStats['links_301'];
+                $totals['links_410'] += $adapterStats['links_410'];
+
+                $updatedIds = isset($res['updated_ids']) && is_array($res['updated_ids'])
+                    ? array_values($res['updated_ids'])
+                    : [];
+                if (! $dryRun && $adapter->afterLinkRewrite !== null && $updatedIds !== []) {
+                    $afterCallbacks[] = [
+                        'callback' => $adapter->afterLinkRewrite,
+                        'ids'      => $updatedIds,
+                        'stats'    => $adapterStats,
+                    ];
+                }
                 continue;
             }
 
@@ -588,6 +809,9 @@ class UrlGovernanceService
                 ($adapter->liveQuery)($query);
             }
 
+            $adapterIds = [];
+            $adapterStats = ['records' => 0, 'links_301' => 0, 'links_410' => 0];
+
             $query->chunkById(200, function ($rows) use (
                 $adapter,
                 $redirectLookup,
@@ -595,6 +819,8 @@ class UrlGovernanceService
                 $baseHost,
                 $dryRun,
                 &$totals,
+                &$adapterIds,
+                &$adapterStats,
             ): void {
                 foreach ($rows as $row) {
                     $htmlCol = $adapter->htmlColumn;
@@ -663,6 +889,10 @@ class UrlGovernanceService
                         $totals['links_301'] += $hit301;
                         $totals['links_410'] += $hit410;
 
+                        $adapterStats['records']++;
+                        $adapterStats['links_301'] += $hit301;
+                        $adapterStats['links_410'] += $hit410;
+
                         if (! $dryRun) {
                             $update = [$htmlCol => $rewritten];
                             if ($adapter->textColumn !== null) {
@@ -673,13 +903,23 @@ class UrlGovernanceService
                             DB::table($adapter->table)
                                 ->where($adapter->idColumn, $row->{$adapter->idColumn})
                                 ->update($update);
+
+                            $adapterIds[] = $row->{$adapter->idColumn};
                         }
                     }
                 }
             }, $adapter->idColumn);
+
+            if (! $dryRun && $adapter->afterLinkRewrite !== null && $adapterIds !== []) {
+                $afterCallbacks[] = [
+                    'callback' => $adapter->afterLinkRewrite,
+                    'ids'      => $adapterIds,
+                    'stats'    => $adapterStats,
+                ];
+            }
         }
 
-        return $totals;
+        return $totals + ['after_callbacks' => $afterCallbacks];
     }
 
     /** @return ?array{prefix: string, match_key: string, suffix: string} */

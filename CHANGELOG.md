@@ -6,6 +6,24 @@
 
 ## [未发布]
 
+## [2.19.0] - 2026-12-31
+### 新增
+- `UrlGovernanceService`（及 `UrlGovernance` Facade）新增 `isGoverned(string $pathOrUrl): bool` 与请求内规则映射缓存（`forgetCache()` 同步清空）；`SitemapService::generate()` 复用 `isGoverned()` 统一过滤已治理路径。
+- `ContentAdapter` 与 `UrlGovernance::registerEloquent()` 新增可选回调 `afterLinkRewrite`（仅在 `! $dryRun` 且实际改写 `≥1` 条记录时于 `apply()` 事务提交后触发，供宿主精准清理正文渲染缓存）与 `restore`（撤销规则时联动恢复站内内容，配套 `supportsRestore()` 与 `revokeRules()`）。
+- `UrlRuleResource` 单条与批量撤销动作统一接入 `UrlGovernanceService::revokeRules()`，当站点注册了 `restore` 回调时确认弹窗提供默认开启的「同步恢复站内对应内容」开关，并自动重建 Sitemap 与排队清理边缘缓存。
+- `nova-admin:doctor` 新增 4 项零数据库连接门禁：尾斜杠 URL 生成器与 `url_governance.trailing_slash` 一致性（ERROR）、关闭包内 Sitemap 未接 `SiteOpsPage::rebuildSitemapUsing()`（存在 `/sitemap.xml` 路由判 ERROR，否则 WARN）、存在业务模型未注册 `ContentAdapter`（默认 WARN，`--strict` 升 ERROR，可通过新增配置 `url_governance.expect_content_adapters => false` 静音）、启用 URL 治理时 `ad_disabled_views` 必含 `errors::410` 与 `nova-admin::errors.410`（ERROR）。
+- `resources/stubs/nova-admin.php` 增补 `url_governance` 与 `sitemap` 差异配置注释示例。
+
+### 优化
+- `SiteOpsPage::rebuildSitemapUsing(?Closure $callback, bool $managesEdgeCache = false)` 支持透传 `$purgeEdgeCache` 并新增 `hasCustomRebuildSitemap()`：默认 `managesEdgeCache = false` 时由包层兜底单清 `/sitemap.xml` 边缘缓存，多文件分片站可传 `managesEdgeCache: true` 自行接管且向后兼容既有 0 参回调。
+- `UrlGovernanceService::rulesMap()` 构建与读取缓存时按当前 `url_governance.trailing_slash` 动态归一化非空 `target_path`，消除存量历史 301 规则尾斜杠两跳。
+- `UrlRuleResource` 单条编辑保存成功后若启用或接入了 Sitemap 重建，同步调用 `SiteOpsPage::runRebuildSitemap(purgeEdgeCache: false)` 立即刷新静态/包内 Sitemap。
+
+### 修复
+- `UrlRule::saved` / `deleted`（非 `$muted` 且 `sitemap.enabled = true` 时）同步调用 `SitemapService::forget()`，修复单条增删改规则导致 Sitemap 缓存滞后问题。
+- `UrlGovernanceService::saveRule()` 补齐间接环路拦截（2/3 跳及历史环）、多跳目标自动拍平与指向 410 死链阻断，并兼容历史带/不带尾斜杠变体。
+- `NovaAdminServiceProvider::mergeConfig()` 兼容包内默认值为 `null` 的可空布尔配置键（如 `url_governance.expect_content_adapters`）在宿主写 `false` 时保留该值而非删除键。
+
 ## [2.18.5] - 2026-12-31
 ### 优化
 - `SitemapService::generate()` 在 `url_governance.enabled` 开启时按 `url_rules` 规则映射自动过滤已登记的 301 / 410 路径（忽略大小写与尾斜杠差异），防止宿主未注册内容适配器或仅写单条规则时 Sitemap 与重定向/下线状态冲突。

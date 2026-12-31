@@ -144,4 +144,20 @@ class ConfigMergeTest extends TestCase
         ]);
         $this->assertFalse(config('nova-admin.page_cache.cap_at_end_of_day'));
     }
+
+    public function test_false_on_nullable_package_key_is_preserved_not_deleted(): void
+    {
+        $this->mergeHostConfig([
+            'url_governance' => [
+                'expect_content_adapters' => false,
+            ],
+            'ad_positions' => [
+                'nonexistent_spot' => false,
+            ],
+        ]);
+
+        $this->assertFalse(config('nova-admin.url_governance.expect_content_adapters'));
+        $this->assertTrue(config('nova-admin.url_governance.enabled'));
+        $this->assertArrayNotHasKey('nonexistent_spot', config('nova-admin.ad_positions'));
+    }
 }

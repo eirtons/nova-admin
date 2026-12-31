@@ -43,4 +43,24 @@ return [
         // 'custom_float' => true,
     ],
 
+    /*
+    | URL 治理（301 合并 / 410 下线）：
+    | - trailing_slash：若本站全站链接带尾斜杠，同步设为 true 防 301 两跳；
+    | - expect_content_adapters：默认 null（存在业务模型时提示注册 ContentAdapter）；
+    |   无本地内容表的站点可显式设为 false 静音 doctor 告警。
+    */
+    // 'url_governance' => [
+    //     'trailing_slash'          => true,
+    //     'expect_content_adapters' => false,
+    // ],
+
+    /*
+    | sitemap.xml：单文件站默认直接用包内 SitemapService（在 AppServiceProvider::boot 调用
+    | Sitemap::register(...)）；仅多子文件分片静态站才置 enabled => false，
+    | 并通过 SiteOpsPage::rebuildSitemapUsing(..., managesEdgeCache: true) 接入重建。
+    */
+    // 'sitemap' => [
+    //     'enabled' => false,
+    // ],
+
 ];

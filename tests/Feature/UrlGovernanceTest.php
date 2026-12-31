@@ -2,15 +2,23 @@
 
 namespace Inova\NovaAdmin\Tests\Feature;
 
+use Filament\Actions\DeleteAction;
+use Filament\Actions\DeleteBulkAction;
+use Filament\Actions\EditAction;
+use Filament\Forms\Components\Toggle;
 use Filament\Panel;
+use Filament\Schemas\Schema as FilamentSchema;
+use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Schema;
 use Inova\NovaAdmin\Concerns\RecordsGoneOnDelete;
 use Inova\NovaAdmin\Facades\UrlGovernance;
+use Inova\NovaAdmin\Filament\Pages\SiteOpsPage;
 use Inova\NovaAdmin\Filament\Resources\UrlRuleResource;
 use Inova\NovaAdmin\Models\UrlRule;
 use Inova\NovaAdmin\NovaAdminPlugin;
@@ -18,7 +26,9 @@ use Inova\NovaAdmin\NovaAdminServiceProvider;
 use Inova\NovaAdmin\Services\EdgeCacheService;
 use Inova\NovaAdmin\Services\SitemapService;
 use Inova\NovaAdmin\Services\UrlGovernanceService;
+use Inova\NovaAdmin\UrlGovernance\ContentAdapter;
 use Orchestra\Testbench\TestCase;
+use RuntimeException;
 use ZipArchive;
 
 class UrlGovernanceTest extends TestCase
@@ -61,6 +71,7 @@ class UrlGovernanceTest extends TestCase
 
     protected function tearDown(): void
     {
+        SiteOpsPage::rebuildSitemapUsing(null);
         UrlGovernance::clearAdapters();
         UrlGovernance::forgetCache();
         parent::tearDown();
@@ -354,6 +365,402 @@ class UrlGovernanceTest extends TestCase
                 'source_path' => '/guides/'.$row['slug'],
             ]);
         }
+    }
+
+    public function test_is_governed_and_rules_map_request_cache(): void
+    {
+        UrlRule::create(['source_path' => '/guides/old-301', 'status_code' => 301, 'target_path' => '/guides/new']);
+        UrlRule::create(['source_path' => '/guides/old-410', 'status_code' => 410]);
+
+        $this->assertTrue(UrlGovernance::isGoverned('/guides/old-301'));
+        $this->assertTrue(UrlGovernance::isGoverned('/Guides/Old-301/'));
+        $this->assertTrue(UrlGovernance::isGoverned('https://demo.example.com/guides/old-410/?ref=1'));
+        $this->assertFalse(UrlGovernance::isGoverned('/guides/new'));
+        $this->assertFalse(UrlGovernance::isGoverned(''));
+
+        // 请求内内存缓存生效：绕过模型直接删库与持久化缓存，未调 forgetCache 前仍命中内存缓存
+        DB::table('url_rules')->where('source_path', '/guides/old-410')->delete();
+        Cache::forget((string) config('nova-admin.url_governance.cache_key'));
+        $this->assertTrue(UrlGovernance::isGoverned('/guides/old-410'));
+
+        // 调用 forgetCache 后同步清空请求内缓存
+        UrlGovernance::forgetCache();
+        $this->assertFalse(UrlGovernance::isGoverned('/guides/old-410'));
+
+        // 关闭开关时直接返回 false
+        config()->set('nova-admin.url_governance.enabled', false);
+        $this->assertFalse(UrlGovernance::isGoverned('/guides/old-301'));
+        config()->set('nova-admin.url_governance.enabled', true);
+
+        // 异常降级返回 false（不抛异常）
+        $broken = new class(app(\Inova\NovaAdmin\Services\UrlRuleImportParser::class)) extends UrlGovernanceService
+        {
+            public function rulesMap(): array
+            {
+                throw new RuntimeException('cache down');
+            }
+        };
+        $this->assertFalse($broken->isGoverned('/guides/old-301'));
+    }
+
+    public function test_rules_map_dynamically_normalizes_legacy_target_path_for_trailing_slash(): void
+    {
+        // 模拟历史在 trailing_slash=false 下写入的存量记录与旧持久化缓存
+        config()->set('nova-admin.url_governance.trailing_slash', false);
+        UrlRule::create(['source_path' => '/guides/legacy', 'status_code' => 301, 'target_path' => '/guides/canonical']);
+        UrlRule::create(['source_path' => '/files/old.pdf', 'status_code' => 301, 'target_path' => '/files/new.pdf']);
+
+        $before = UrlGovernance::rulesMap();
+        $this->assertSame('/guides/canonical', $before['/guides/legacy']['target']);
+        $this->assertSame('/files/new.pdf', $before['/files/old.pdf']['target']);
+
+        // 后续站点开启 trailing_slash=true，即使持久化缓存未清、仅重新构造请求内状态，也会动态对齐尾斜杠
+        config()->set('nova-admin.url_governance.trailing_slash', true);
+        $freshService = new UrlGovernanceService(app(\Inova\NovaAdmin\Services\UrlRuleImportParser::class));
+        $afterFromStaleCache = $freshService->rulesMap();
+        $this->assertSame('/guides/canonical/', $afterFromStaleCache['/guides/legacy']['target']);
+        $this->assertSame('/files/new.pdf', $afterFromStaleCache['/files/old.pdf']['target']);
+
+        // 正常清缓存重读库同样单跳直达带尾斜杠目标
+        UrlGovernance::forgetCache();
+        $this->get('/guides/legacy')
+            ->assertStatus(301)
+            ->assertRedirect('http://localhost/guides/canonical/');
+    }
+
+    public function test_save_rule_blocks_cycles_and_410_targets_and_flattens_multi_hop_targets(): void
+    {
+        $svc = app(UrlGovernanceService::class);
+
+        // 1. 目标已指向 C：保存 A -> B 时自动拍平为 A -> C
+        $svc->saveRule('/guides/b', 301, '/guides/c');
+        $ruleA = $svc->saveRule('/guides/a', 301, '/guides/b');
+        $this->assertSame('/guides/c', $ruleA->target_path);
+
+        // 2. 两跳环路：库里已有 B -> C，禁止保存 C -> B
+        try {
+            $svc->saveRule('/guides/c', 301, '/guides/b');
+            $this->fail('两跳环路应被拦截');
+        } catch (RuntimeException $e) {
+            $this->assertStringContainsString('循环跳转', $e->getMessage());
+        }
+
+        // 3. 三跳环路：库里已有 D -> E、E -> F（直接插库模拟未拍平历史链），禁止保存 F -> D
+        DB::table('url_rules')->insert([
+            ['source_path' => '/guides/d', 'status_code' => 301, 'target_path' => '/guides/e', 'created_at' => now(), 'updated_at' => now()],
+            ['source_path' => '/guides/e', 'status_code' => 301, 'target_path' => '/guides/f', 'created_at' => now(), 'updated_at' => now()],
+        ]);
+        try {
+            $svc->saveRule('/guides/f', 301, '/guides/d');
+            $this->fail('三跳环路应被拦截');
+        } catch (RuntimeException $e) {
+            $this->assertStringContainsString('循环跳转', $e->getMessage());
+        }
+
+        // 4. 目标本身是 410：禁止指向 410 死链
+        $svc->saveRule('/guides/gone', 410);
+        try {
+            $svc->saveRule('/guides/x', 301, '/guides/gone');
+            $this->fail('指向 410 死链应被拦截');
+        } catch (RuntimeException $e) {
+            $this->assertStringContainsString('410', $e->getMessage());
+        }
+
+        // 5. 目标链条末端是 410：同样禁止
+        DB::table('url_rules')->insert([
+            'source_path' => '/guides/stale-hop',
+            'status_code' => 301,
+            'target_path' => '/guides/gone',
+            'created_at'  => now(),
+            'updated_at'  => now(),
+        ]);
+        try {
+            $svc->saveRule('/guides/y', 301, '/guides/stale-hop');
+            $this->fail('间接指向 410 死链应被拦截');
+        } catch (RuntimeException $e) {
+            $this->assertStringContainsString('410', $e->getMessage());
+        }
+    }
+
+    public function test_single_rule_saved_and_deleted_invalidate_sitemap_cache(): void
+    {
+        $sitemap = app(SitemapService::class);
+        $sitemap->xml();
+        $this->assertNotNull($sitemap->cachedXml());
+
+        $rule = UrlRule::create(['source_path' => '/guides/one', 'status_code' => 410]);
+        $this->assertNull($sitemap->cachedXml());
+
+        $sitemap->xml();
+        $this->assertNotNull($sitemap->cachedXml());
+        app(UrlGovernanceService::class)->saveRule('/guides/one', 301, '/guides/two', ignoreId: $rule->id);
+        $this->assertNull($sitemap->cachedXml());
+
+        $sitemap->xml();
+        $this->assertNotNull($sitemap->cachedXml());
+        $rule->delete();
+        $this->assertNull($sitemap->cachedXml());
+
+        // sitemap.enabled = false 时不触碰包内 Sitemap 缓存
+        $sitemap->xml();
+        config()->set('nova-admin.sitemap.enabled', false);
+        $rule2 = UrlRule::create(['source_path' => '/guides/three', 'status_code' => 410]);
+        $this->assertNotNull($sitemap->cachedXml());
+        $rule2->delete();
+        $this->assertNotNull($sitemap->cachedXml());
+    }
+
+    public function test_after_link_rewrite_runs_only_post_commit_and_only_for_updated_adapters(): void
+    {
+        $idOld = DB::table('sample_guides')->insertGetId([
+            'slug'      => 'old-post',
+            'title'     => 'Old',
+            'body_html' => '<p>Old</p>',
+            'status'    => 'published',
+        ]);
+        $idKept = DB::table('sample_guides')->insertGetId([
+            'slug'      => 'kept-post',
+            'title'     => 'Kept',
+            'body_html' => '<p>Kept</p>',
+            'status'    => 'published',
+        ]);
+        $idLinker = DB::table('sample_guides')->insertGetId([
+            'slug'      => 'linker-post',
+            'title'     => 'Linker',
+            'body_html' => '<p>See <a href="/guides/old-post">old</a>.</p>',
+            'status'    => 'published',
+        ]);
+
+        $callbackCalls = [];
+        $noopCalls = 0;
+
+        UrlGovernance::registerEloquent(
+            model: SampleGuideModel::class,
+            findByPath: fn (string $p) => str_starts_with($p, '/guides/')
+                ? SampleGuideModel::query()->where('slug', trim(substr($p, 8), '/'))->first()
+                : null,
+            isLive: fn (SampleGuideModel $g): bool => $g->status === 'published',
+            retire: fn (SampleGuideModel $g) => DB::table('sample_guides')->where('id', $g->id)->update(['status' => 'archived']),
+            htmlColumn: 'body_html',
+            liveQuery: fn ($q) => $q->where('status', 'published'),
+            pathOf: fn (object $row): string => '/guides/'.$row->slug,
+            selectColumns: ['slug'],
+            afterLinkRewrite: function (array $updatedIds, array $stats) use (&$callbackCalls): void {
+                $callbackCalls[] = [
+                    'ids'      => $updatedIds,
+                    'stats'    => $stats,
+                    'tx_level' => DB::transactionLevel(),
+                ];
+            },
+        );
+
+        // 第二个适配器无任何匹配记录，回调不应触发
+        UrlGovernance::registerAdapter(new ContentAdapter(
+            name: '空命中适配器',
+            findByPath: fn () => null,
+            isLive: fn () => false,
+            retire: fn () => null,
+            rewriteLinks: fn () => ['records' => 0, 'links_301' => 0, 'links_410' => 0, 'updated_ids' => []],
+            afterLinkRewrite: function () use (&$noopCalls): void {
+                $noopCalls++;
+            },
+        ));
+
+        // 1. Dry-Run 预检不触发 afterLinkRewrite
+        $preview = UrlGovernance::preview([['source' => '/guides/old-post', 'target' => '/guides/kept-post']], []);
+        $this->assertTrue($preview['ok']);
+        $this->assertSame([], $callbackCalls);
+        $this->assertSame(0, $noopCalls);
+
+        // 2. 事务中途异常回滚时不触发 afterLinkRewrite
+        UrlGovernance::registerAdapter(new ContentAdapter(
+            name: '触发回滚的适配器',
+            findByPath: fn () => null,
+            isLive: fn () => false,
+            retire: fn () => null,
+            rewriteLinks: function (array $r, array $g, bool $dryRun): array {
+                if (! $dryRun) {
+                    throw new RuntimeException('boom inside transaction');
+                }
+
+                return ['records' => 0, 'links_301' => 0, 'links_410' => 0];
+            },
+        ));
+
+        try {
+            UrlGovernance::apply([['source' => '/guides/old-post', 'target' => '/guides/kept-post']], [], ['purge_edge_cache' => false]);
+            $this->fail('事务异常应抛出');
+        } catch (RuntimeException $e) {
+            $this->assertSame('boom inside transaction', $e->getMessage());
+        }
+        $this->assertSame([], $callbackCalls);
+        $this->assertSame('published', DB::table('sample_guides')->where('id', $idOld)->value('status'));
+
+        // 移除故障适配器后正常执行：事务提交后精确触发一次（tx_level === 0）
+        $adapters = array_slice(UrlGovernance::adapters(), 0, 2);
+        UrlGovernance::clearAdapters();
+        foreach ($adapters as $a) {
+            UrlGovernance::registerAdapter($a);
+        }
+
+        $baseTxLevel = DB::transactionLevel();
+
+        UrlGovernance::apply(
+            [['source' => '/guides/old-post', 'target' => '/guides/kept-post']],
+            [],
+            ['purge_edge_cache' => false, 'rebuild_sitemap' => false],
+        );
+
+        $this->assertCount(1, $callbackCalls);
+        $this->assertSame([$idLinker], $callbackCalls[0]['ids']);
+        $this->assertSame(['records' => 1, 'links_301' => 1, 'links_410' => 0], $callbackCalls[0]['stats']);
+        $this->assertSame($baseTxLevel, $callbackCalls[0]['tx_level']);
+        $this->assertSame(0, $noopCalls);
+        $this->assertNotSame($idKept, $idLinker);
+    }
+
+    public function test_revoke_rules_restores_content_rebuilds_sitemap_and_queues_edge_purge(): void
+    {
+        $this->assertFalse(UrlGovernance::supportsRestore());
+
+        DB::table('sample_guides')->insert([
+            ['slug' => 'restorable-1', 'title' => 'R1', 'status' => 'archived', 'retire_reason' => '410'],
+            ['slug' => 'restorable-2', 'title' => 'R2', 'status' => 'archived', 'retire_reason' => '301'],
+        ]);
+
+        $restoredRules = [];
+        UrlGovernance::registerEloquent(
+            model: SampleGuideModel::class,
+            findByPath: fn (string $p) => str_starts_with($p, '/guides/')
+                ? SampleGuideModel::query()->where('slug', trim(substr($p, 8), '/'))->first()
+                : null,
+            isLive: fn (SampleGuideModel $g): bool => $g->status === 'published',
+            retire: fn (SampleGuideModel $g) => DB::table('sample_guides')->where('id', $g->id)->update(['status' => 'archived']),
+            restore: function (SampleGuideModel $g, UrlRule $rule) use (&$restoredRules): void {
+                $restoredRules[] = [$g->slug, $rule->source_path, $rule->status_code];
+                DB::table('sample_guides')->where('id', $g->id)->update(['status' => 'published', 'retire_reason' => null]);
+            },
+        );
+        $this->assertTrue(UrlGovernance::supportsRestore());
+
+        $rule1 = UrlRule::create(['source_path' => '/guides/restorable-1', 'status_code' => 410, 'reason' => 'thin']);
+        $rule2 = UrlRule::create(['source_path' => '/guides/restorable-2', 'status_code' => 301, 'target_path' => '/guides/kept']);
+
+        $sitemapPurgeFlags = [];
+        SiteOpsPage::rebuildSitemapUsing(function (bool $purge) use (&$sitemapPurgeFlags): string {
+            $sitemapPurgeFlags[] = $purge;
+
+            return '自建 Sitemap 已重建';
+        }, managesEdgeCache: true);
+
+        $edge = $this->mock(EdgeCacheService::class);
+        $edge->shouldReceive('purgeLater')->once()->with('url_rule_revoked');
+        $edge->shouldReceive('flushPending')->zeroOrMoreTimes();
+
+        // 1. 撤销并恢复内容：rebuildSitemap 收到 purgeEdgeCache=false，整站 purgeLater 排队一次
+        $res1 = UrlGovernance::revokeRules([$rule1], ['restore_content' => true, 'rebuild_sitemap' => true, 'purge_edge_cache' => true]);
+        $this->assertSame(1, $res1['revoked']);
+        $this->assertSame(1, $res1['restored']);
+        $this->assertSame('自建 Sitemap 已重建', $res1['sitemap_message']);
+        $this->assertTrue($res1['cdn_purged']);
+        $this->assertDatabaseMissing('url_rules', ['id' => $rule1->id]);
+        $this->assertFalse(UrlGovernance::isGoverned('/guides/restorable-1'));
+        $this->assertSame('published', DB::table('sample_guides')->where('slug', 'restorable-1')->value('status'));
+        $this->assertSame([['restorable-1', '/guides/restorable-1', 410]], $restoredRules);
+
+        // 2. 撤销但不恢复内容、也不清整站缓存：rebuildSitemap 收到 purgeEdgeCache=true
+        $res2 = UrlGovernance::revokeRules([$rule2], ['restore_content' => false, 'rebuild_sitemap' => true, 'purge_edge_cache' => false]);
+        $this->assertSame(1, $res2['revoked']);
+        $this->assertSame(0, $res2['restored']);
+        $this->assertFalse($res2['cdn_purged']);
+        $this->assertDatabaseMissing('url_rules', ['id' => $rule2->id]);
+        $this->assertSame('archived', DB::table('sample_guides')->where('slug', 'restorable-2')->value('status'));
+        $this->assertSame([false, true], $sitemapPurgeFlags);
+    }
+
+    public function test_url_rule_resource_configures_edit_sitemap_rebuild_and_revoke_restore_toggle(): void
+    {
+        $table = UrlRuleResource::table(new Table($this->createMock(\Filament\Tables\Contracts\HasTable::class)));
+        $recordActions = $table->getRecordActions();
+        $toolbarActions = $table->getToolbarActions();
+
+        /** @var EditAction $editAction */
+        $editAction = collect($recordActions)->first(fn ($a) => $a instanceof EditAction);
+        /** @var DeleteAction $deleteAction */
+        $deleteAction = collect($recordActions)->first(fn ($a) => $a instanceof DeleteAction);
+        /** @var DeleteBulkAction $bulkAction */
+        $bulkAction = collect($toolbarActions)->first(fn ($a) => $a instanceof DeleteBulkAction);
+
+        $this->assertNotNull($editAction);
+        $this->assertNotNull($deleteAction);
+        $this->assertNotNull($bulkAction);
+
+        // 无 restore 适配器时，撤销确认弹窗不含 restore_content 开关
+        $this->assertSame([], $deleteAction->getSchema(FilamentSchema::make())?->getComponents() ?? []);
+        $this->assertSame([], $bulkAction->getSchema(FilamentSchema::make())?->getComponents() ?? []);
+
+        // 注册 restore 适配器后，单条与批量撤销弹窗均含 restore_content 开关且默认 true
+        DB::table('sample_guides')->insert([
+            ['slug' => 'ui-restore-1', 'title' => 'U1', 'status' => 'archived'],
+            ['slug' => 'ui-restore-2', 'title' => 'U2', 'status' => 'archived'],
+        ]);
+        UrlGovernance::registerEloquent(
+            model: SampleGuideModel::class,
+            findByPath: fn (string $p) => str_starts_with($p, '/guides/')
+                ? SampleGuideModel::query()->where('slug', trim(substr($p, 8), '/'))->first()
+                : null,
+            isLive: fn (SampleGuideModel $g): bool => $g->status === 'published',
+            retire: fn () => null,
+            restore: fn (SampleGuideModel $g) => DB::table('sample_guides')->where('id', $g->id)->update(['status' => 'published']),
+        );
+
+        $singleComponents = $deleteAction->getSchema(FilamentSchema::make())?->getComponents() ?? [];
+        $bulkComponents = $bulkAction->getSchema(FilamentSchema::make())?->getComponents() ?? [];
+        $this->assertCount(1, $singleComponents);
+        $this->assertCount(1, $bulkComponents);
+        $this->assertInstanceOf(Toggle::class, $singleComponents[0]);
+        $this->assertSame('restore_content', $singleComponents[0]->getName());
+        $this->assertTrue($singleComponents[0]->getDefaultState());
+        $this->assertInstanceOf(Toggle::class, $bulkComponents[0]);
+        $this->assertSame('restore_content', $bulkComponents[0]->getName());
+        $this->assertTrue($bulkComponents[0]->getDefaultState());
+
+        // 验证单条 EditAction 保存后会触发 SiteOpsPage::runRebuildSitemap(purgeEdgeCache: false)
+        $rebuiltWith = [];
+        SiteOpsPage::rebuildSitemapUsing(function (bool $purge) use (&$rebuiltWith): string {
+            $rebuiltWith[] = $purge;
+
+            return 'ok';
+        }, managesEdgeCache: true);
+
+        $rule = UrlRule::create(['source_path' => '/guides/edit-me', 'status_code' => 410]);
+        $editAction->record($rule);
+        $updated = $editAction->process(null, [
+            'record' => $rule,
+            'data'   => [
+                'source_path' => '/guides/edit-me',
+                'status_code' => 301,
+                'target_path' => '/guides/new-home',
+                'reason'      => 'changed',
+            ],
+        ]);
+
+        $this->assertInstanceOf(UrlRule::class, $updated);
+        $this->assertSame('/guides/new-home', $updated->target_path);
+        $this->assertSame([false], $rebuiltWith);
+
+        // 验证单条 DeleteAction 与批量 DeleteBulkAction 经由 revokeRules 联动恢复内容
+        $r1 = UrlRule::create(['source_path' => '/guides/ui-restore-1', 'status_code' => 410]);
+        $r2 = UrlRule::create(['source_path' => '/guides/ui-restore-2', 'status_code' => 410]);
+
+        $this->assertTrue($deleteAction->process(null, ['record' => $r1, 'data' => ['restore_content' => true]]));
+        $this->assertDatabaseMissing('url_rules', ['id' => $r1->id]);
+        $this->assertSame('published', DB::table('sample_guides')->where('slug', 'ui-restore-1')->value('status'));
+
+        $bulkAction->process(null, ['records' => collect([$r2]), 'data' => ['restore_content' => true]]);
+        $this->assertDatabaseMissing('url_rules', ['id' => $r2->id]);
+        $this->assertSame('published', DB::table('sample_guides')->where('slug', 'ui-restore-2')->value('status'));
+        $this->assertSame([false, false, false], $rebuiltWith);
     }
 
     protected function createSampleXlsx(string $path): void

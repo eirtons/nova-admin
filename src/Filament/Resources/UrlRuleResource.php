@@ -8,6 +8,7 @@ use Filament\Actions\DeleteBulkAction;
 use Filament\Actions\EditAction;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\TextInput;
+use Filament\Forms\Components\Toggle;
 use Filament\Notifications\Notification;
 use Filament\Resources\Resource;
 use Filament\Schemas\Components\Utilities\Get;
@@ -17,6 +18,10 @@ use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Filters\SelectFilter;
 use Filament\Tables\Table;
+use Illuminate\Database\Eloquent\Collection as EloquentCollection;
+use Illuminate\Support\Collection;
+use Illuminate\Support\LazyCollection;
+use Inova\NovaAdmin\Filament\Pages\SiteOpsPage;
 use Inova\NovaAdmin\Filament\Resources\UrlRuleResource\Pages;
 use Inova\NovaAdmin\Models\UrlRule;
 use Inova\NovaAdmin\Services\UrlGovernanceService;
@@ -123,7 +128,7 @@ class UrlRuleResource extends Resource
                 EditAction::make()
                     ->using(function (UrlRule $record, array $data): UrlRule {
                         try {
-                            return app(UrlGovernanceService::class)->saveRule(
+                            $rule = app(UrlGovernanceService::class)->saveRule(
                                 sourceInput: (string) $data['source_path'],
                                 statusCode: (int) $data['status_code'],
                                 targetInput: $data['target_path'] ?? null,
@@ -134,17 +139,89 @@ class UrlRuleResource extends Resource
                             Notification::make()->title('保存失败')->body($e->getMessage())->danger()->send();
                             throw new Halt;
                         }
+
+                        if (SiteOpsPage::shouldShowRebuildSitemap()) {
+                            SiteOpsPage::runRebuildSitemap(purgeEdgeCache: false);
+                        }
+
+                        return $rule;
                     }),
                 DeleteAction::make()
                     ->label('撤销')
                     ->modalHeading('撤销该条 301 / 410 记录')
-                    ->modalDescription('撤销后网站不再对该旧路径返回 301/410，并自动清缓存；已下线文章不会自动恢复发布。')
-                    ->after(function (): void {
-                        Notification::make()->title('已撤销该条记录，缓存与 CDN 清理已排队')->success()->send();
+                    ->modalDescription(fn (): string => app(UrlGovernanceService::class)->supportsRestore()
+                        ? '撤销后网站不再对该旧路径返回 301/410，并自动重建 Sitemap 与清理缓存；勾选下方开关可同步恢复站内对应内容。'
+                        : '撤销后网站不再对该旧路径返回 301/410，并自动重建 Sitemap 与清理缓存；已下线内容不会自动恢复。')
+                    ->schema(fn (): array => app(UrlGovernanceService::class)->supportsRestore()
+                        ? [Toggle::make('restore_content')->label('同步恢复站内对应内容')->default(true)]
+                        : [])
+                    ->successNotification(null)
+                    ->using(function (UrlRule $record, array $data): bool {
+                        $result = app(UrlGovernanceService::class)->revokeRules([$record], [
+                            'restore_content'  => (bool) ($data['restore_content'] ?? false),
+                            'rebuild_sitemap'  => true,
+                            'purge_edge_cache' => true,
+                        ]);
+
+                        if ($result['revoked'] === 0) {
+                            return false;
+                        }
+
+                        $parts = ['已撤销该条记录'];
+                        if ($result['restored'] > 0) {
+                            $parts[] = '已恢复站内对应内容';
+                        }
+                        if ($result['sitemap_message']) {
+                            $parts[] = $result['sitemap_message'];
+                        }
+                        $parts[] = 'CDN 清理已排队';
+
+                        Notification::make()
+                            ->title('撤销完成')
+                            ->body(implode('；', $parts))
+                            ->success()
+                            ->send();
+
+                        return true;
                     }),
             ])
             ->toolbarActions([
-                DeleteBulkAction::make()->label('批量撤销'),
+                DeleteBulkAction::make()
+                    ->label('批量撤销')
+                    ->modalHeading('批量撤销 301 / 410 记录')
+                    ->modalDescription(fn (): string => app(UrlGovernanceService::class)->supportsRestore()
+                        ? '撤销后网站不再对所选旧路径返回 301/410，并自动重建 Sitemap 与清理缓存；勾选下方开关可同步恢复站内对应内容。'
+                        : '撤销后网站不再对所选旧路径返回 301/410，并自动重建 Sitemap 与清理缓存；已下线内容不会自动恢复。')
+                    ->schema(fn (): array => app(UrlGovernanceService::class)->supportsRestore()
+                        ? [Toggle::make('restore_content')->label('同步恢复站内对应内容')->default(true)]
+                        : [])
+                    ->successNotification(null)
+                    ->using(function (EloquentCollection|Collection|LazyCollection $records, array $data): void {
+                        $result = app(UrlGovernanceService::class)->revokeRules($records, [
+                            'restore_content'  => (bool) ($data['restore_content'] ?? false),
+                            'rebuild_sitemap'  => true,
+                            'purge_edge_cache' => true,
+                        ]);
+
+                        if ($result['revoked'] === 0) {
+                            return;
+                        }
+
+                        $parts = ["已撤销 {$result['revoked']} 条记录"];
+                        if ($result['restored'] > 0) {
+                            $parts[] = "恢复站内内容 {$result['restored']} 条";
+                        }
+                        if ($result['sitemap_message']) {
+                            $parts[] = $result['sitemap_message'];
+                        }
+                        $parts[] = 'CDN 清理已排队';
+
+                        Notification::make()
+                            ->title('批量撤销完成')
+                            ->body(implode('；', $parts))
+                            ->success()
+                            ->send();
+                    }),
             ]);
     }
 

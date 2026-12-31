@@ -46,8 +46,10 @@ class SiteOpsPage extends Page implements HasActions, HasSchemas, HasTable
 
     protected string $view = 'nova-admin::filament.pages.table';
 
-    /** @var (Closure(): (string|void))|null */
+    /** @var (Closure(bool): (string|void))|(Closure(): (string|void))|null */
     protected static ?Closure $rebuildSitemapUsing = null;
+
+    protected static bool $rebuildSitemapManagesEdgeCache = false;
 
     /** @var (Closure(): ?string)|null */
     protected static ?Closure $sitemapSummaryUsing = null;
@@ -55,11 +57,18 @@ class SiteOpsPage extends Page implements HasActions, HasSchemas, HasTable
     /**
      * 注册自定义「重建 Sitemap」回调（兼容 sitemap.enabled = false 的分片/静态站点）。
      *
-     * @param  (Closure(): (string|void))|null  $callback
+     * @param  (Closure(bool): (string|void))|(Closure(): (string|void))|null  $callback
+     * @param  bool  $managesEdgeCache  为 true 表示回调自行按传入的 $purgeEdgeCache 清理边缘缓存，包层不再重复清 /sitemap.xml
      */
-    public static function rebuildSitemapUsing(?Closure $callback): void
+    public static function rebuildSitemapUsing(?Closure $callback, bool $managesEdgeCache = false): void
     {
         self::$rebuildSitemapUsing = $callback;
+        self::$rebuildSitemapManagesEdgeCache = $callback !== null && $managesEdgeCache;
+    }
+
+    public static function hasCustomRebuildSitemap(): bool
+    {
+        return self::$rebuildSitemapUsing !== null;
     }
 
     /**
@@ -81,7 +90,11 @@ class SiteOpsPage extends Page implements HasActions, HasSchemas, HasTable
     public static function runRebuildSitemap(bool $purgeEdgeCache = true): string
     {
         if (self::$rebuildSitemapUsing !== null) {
-            $result = (self::$rebuildSitemapUsing)();
+            $result = (self::$rebuildSitemapUsing)($purgeEdgeCache);
+
+            if (! self::$rebuildSitemapManagesEdgeCache && $purgeEdgeCache) {
+                app(EdgeCacheService::class)->purgeUrls([app(SitemapService::class)->url()], 'sitemap');
+            }
 
             return is_string($result) && $result !== '' ? $result : 'Sitemap 已重建';
         }

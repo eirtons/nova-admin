@@ -6,7 +6,6 @@ use Illuminate\Contracts\Cache\LockProvider;
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
-use Inova\NovaAdmin\Models\UrlRule;
 
 /**
  * 生成 sitemap.xml：config 静态条目 + 项目注册的 URL Provider。
@@ -126,7 +125,7 @@ class SitemapService
         $maxUrls = $this->maxUrls();
         $maxBytes = $this->maxBytes();
 
-        $excludedRules = $this->excludedUrlRuleMatchKeys();
+        $urlGovernance = app(UrlGovernanceService::class);
         $seen = [];
         $count = 0;
 
@@ -136,11 +135,8 @@ class SitemapService
                 continue;
             }
 
-            if ($excludedRules !== []) {
-                $matchKey = UrlRule::matchKey($u['loc']);
-                if ($matchKey !== null && isset($excludedRules[$matchKey])) {
-                    continue;
-                }
+            if ($urlGovernance->isGoverned($u['loc'])) {
+                continue;
             }
 
             $line = $this->formatUrl($u);
@@ -174,24 +170,6 @@ class SitemapService
             'xml'   => $xml.$closing,
             'count' => $count,
         ];
-    }
-
-    /**
-     * 已登记在 url_rules 中的 301 / 410 路径一律移出 Sitemap，避免向搜索引擎发出收录与重定向/下线冲突信号。
-     *
-     * @return array<string, mixed>
-     */
-    protected function excludedUrlRuleMatchKeys(): array
-    {
-        if (! config('nova-admin.url_governance.enabled', true)) {
-            return [];
-        }
-
-        try {
-            return app(UrlGovernanceService::class)->rulesMap();
-        } catch (\Throwable) {
-            return [];
-        }
     }
 
     protected function iterateEntries(): \Generator

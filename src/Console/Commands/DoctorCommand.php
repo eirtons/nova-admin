@@ -4,20 +4,24 @@ namespace Inova\NovaAdmin\Console\Commands;
 
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\File;
+use Illuminate\Support\Facades\Route;
+use Inova\NovaAdmin\Filament\Pages\SiteOpsPage;
 use Inova\NovaAdmin\Services\AdService;
+use Inova\NovaAdmin\Services\UrlGovernanceService;
 use Inova\NovaAdmin\SitePresets\SitePresetService;
 
 class DoctorCommand extends Command
 {
-    protected $signature = 'nova-admin:doctor {--strict : 内容位在模板里完全没有渲染点也判为失败（CI 用）}';
+    protected $signature = 'nova-admin:doctor {--strict : 严格模式：缺失模板内容位或业务模型未注册 URL 治理适配器也判失败（CI 用）}';
 
-    protected $description = '自检 nova-admin 配置一致性、模板广告渲染点与建站预设清单';
+    protected $description = '自检 nova-admin 配置一致性、模板广告渲染点、URL 治理与 Sitemap 接线及建站预设清单';
 
     public function handle(): int
     {
         $failed = ! $this->checkProtocolMap();
         $failed = ! $this->checkTemplates() || $failed;
         $failed = ! $this->checkSitePresets() || $failed;
+        $failed = ! $this->checkUrlGovernanceAndSitemap() || $failed;
 
         return $failed ? self::FAILURE : self::SUCCESS;
     }
@@ -144,6 +148,118 @@ class DoctorCommand extends Command
         $this->info('建站预设清单与代码一致（'.implode(', ', array_keys($presets->definitions())).'）。');
 
         return true;
+    }
+
+    /**
+     * 自检 URL 治理与 Sitemap 接线（零数据库连接，兼容无库 CI）：
+     * 1. trailing_slash 与 URL 生成器一致；
+     * 2. 关闭包内 Sitemap 时是否接入 SiteOpsPage::rebuildSitemapUsing()；
+     * 3. 存在业务模型时是否注册 UrlGovernance ContentAdapter（默认 WARN，--strict 升 ERROR）；
+     * 4. ad_disabled_views 必须保留 410 禁广告视图，防列表整体覆盖挤掉默认值。
+     */
+    protected function checkUrlGovernanceAndSitemap(): bool
+    {
+        $ok = true;
+        $hasWarn = false;
+        $urlGovEnabled = (bool) config('nova-admin.url_governance.enabled', true);
+
+        // 门禁 1：尾斜杠 URL 生成器与 url_governance.trailing_slash 一致性
+        if ($urlGovEnabled) {
+            $probePath = (string) parse_url(url('/_nova-doctor-probe'), PHP_URL_PATH);
+            if (str_ends_with($probePath, '/') && ! config('nova-admin.url_governance.trailing_slash', false)) {
+                $this->error('URL 生成器输出带尾斜杠路径，但 nova-admin.url_governance.trailing_slash 为 false，会导致 301 重定向多一跳。');
+                $this->line('修法：在 config/nova-admin.php 中将 url_governance.trailing_slash 设为 true。');
+                $ok = false;
+            }
+        }
+
+        // 门禁 2：关闭包内 Sitemap 时检查 SiteOpsPage::rebuildSitemapUsing() 接线
+        if (
+            ! config('nova-admin.sitemap.enabled', true)
+            && config('nova-admin.ops_pages.enabled', true)
+            && config('nova-admin.ops_pages.site_ops', true)
+            && ! SiteOpsPage::hasCustomRebuildSitemap()
+        ) {
+            if ($this->hasSitemapRoute()) {
+                $this->error('已关闭包内 Sitemap 且存在 /sitemap.xml 路由，但未注册 SiteOpsPage::rebuildSitemapUsing()，后台重建按钮与 URL 治理联动将失效。');
+                $this->line('修法：在 AppServiceProvider::boot() 中调用 SiteOpsPage::rebuildSitemapUsing(...)；分片站请传 managesEdgeCache: true。');
+                $ok = false;
+            } else {
+                $this->warn('已关闭包内 Sitemap 且未注册 SiteOpsPage::rebuildSitemapUsing()（未检测到 /sitemap.xml 路由）。');
+                $hasWarn = true;
+            }
+        }
+
+        // 门禁 3：存在业务模型时检查是否注册 UrlGovernance ContentAdapter
+        if (
+            $urlGovEnabled
+            && ! app(UrlGovernanceService::class)->hasContentAdapters()
+            && config('nova-admin.url_governance.expect_content_adapters') !== false
+        ) {
+            $businessModels = $this->businessModelNames();
+            if ($businessModels !== []) {
+                $message = '已启用 URL 治理且检测到业务模型（'.implode(', ', $businessModels).'），但未注册任何 UrlGovernance ContentAdapter（批量治理不会下线旧内容或清理正文内链）。';
+                if ($this->option('strict')) {
+                    $this->error($message);
+                    $ok = false;
+                } else {
+                    $this->warn($message);
+                    $hasWarn = true;
+                }
+                $this->line('修法：在 AppServiceProvider::boot() 中调用 UrlGovernance::registerEloquent(...)；若本站无本地内容表，请在 config/nova-admin.php 设 url_governance.expect_content_adapters => false。');
+            }
+        }
+
+        // 门禁 4：410 错误页禁投广告契约（防 ad_disabled_views 列表整体覆盖挤掉包内默认值）
+        if ($urlGovEnabled) {
+            $disabledViews = (array) config('nova-admin.ad_disabled_views', []);
+            $missing410Views = array_values(array_diff(['errors::410', 'nova-admin::errors.410'], $disabledViews));
+            if ($missing410Views !== []) {
+                $this->error('已启用 URL 治理，但 nova-admin.ad_disabled_views 缺少 410 禁广告视图：'.implode(', ', $missing410Views).'（覆盖列表配置会整体替换默认值，可能导致 410 下线页违规出广告）。');
+                $this->line("修法：在 config/nova-admin.php 的 ad_disabled_views 中保留 'errors::410' 与 'nova-admin::errors.410'。");
+                $ok = false;
+            }
+        }
+
+        if ($ok && ! $hasWarn) {
+            $this->info('URL 治理与 Sitemap 接线配置一致。');
+        }
+
+        return $ok;
+    }
+
+    protected function hasSitemapRoute(): bool
+    {
+        foreach (Route::getRoutes() as $route) {
+            if (trim($route->uri(), '/') === 'sitemap.xml') {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /** @return list<string> */
+    protected function businessModelNames(): array
+    {
+        $dir = app_path('Models');
+        if (! is_dir($dir)) {
+            return [];
+        }
+
+        $names = [];
+        foreach (File::allFiles($dir) as $file) {
+            if ($file->getExtension() !== 'php') {
+                continue;
+            }
+            if ($file->getRelativePathname() === 'User.php') {
+                continue;
+            }
+            $names[] = $file->getFilenameWithoutExtension();
+        }
+        sort($names);
+
+        return $names;
     }
 
     /** @return list<string> */
