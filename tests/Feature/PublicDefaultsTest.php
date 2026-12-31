@@ -67,7 +67,7 @@ class PublicDefaultsTest extends TestCase
     {
         $html = view('nova-admin::errors.500')->render();
 
-        $this->assertStringContainsString('Service Unavailable', $html);
+        $this->assertStringContainsString('<title>Internal Server Error</title>', $html);
         $this->assertStringContainsString('<meta name="robots" content="noindex">', $html);
         $this->assertStringNotContainsString('site_setting', $html);
     }

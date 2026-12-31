@@ -58,6 +58,8 @@ class NovaAdminServiceProvider extends ServiceProvider
         $this->app->singleton(EdgeCacheService::class);
         $this->app->singleton(UrlRuleImportParser::class);
         $this->app->singleton(UrlGovernanceService::class);
+        // 适配器随进程注册，规则快照只在当前请求或队列任务中复用。
+        $this->app->scoped('nova-admin.url-rule-snapshots', fn () => new \ArrayObject);
     }
 
     /**
@@ -129,7 +131,7 @@ class NovaAdminServiceProvider extends ServiceProvider
     public function boot(): void
     {
         $this->loadMigrationsFrom(__DIR__.'/../database/migrations');
-        $this->loadViewsFrom(__DIR__.'/../resources/views', 'nova-admin');
+        $this->loadViewsFrom([__DIR__.'/../resources/views', __DIR__.'/../resources/fallback'], 'nova-admin');
 
         $this->loadViewComponentsAs('', [
             'ad-body' => AdBody::class,

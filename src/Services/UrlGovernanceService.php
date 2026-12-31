@@ -24,9 +24,6 @@ class UrlGovernanceService
     /** @var list<ContentAdapter> */
     protected array $adapters = [];
 
-    /** @var ?array<string, array{code: int, target: ?string, source: string}> */
-    protected ?array $rulesCache = null;
-
     public function __construct(
         protected UrlRuleImportParser $parser,
     ) {}
@@ -134,32 +131,21 @@ class UrlGovernanceService
      */
     public function rulesMap(): array
     {
-        if ($this->rulesCache !== null) {
-            return $this->rulesCache;
+        // 事务内只读本连接的视图，不能复用或发布未提交的快照。
+        if (DB::transactionLevel() > 0) {
+            return $this->readRules();
         }
 
         $key = (string) config('nova-admin.url_governance.cache_key', 'nova_admin:url_rules');
+        $local = app('nova-admin.url-rule-snapshots');
+        $slot = $key.':'.(int) config('nova-admin.url_governance.trailing_slash', false);
+        if (isset($local[$slot])) {
+            return $local[$slot];
+        }
 
-        $map = Cache::rememberForever($key, function (): array {
-            if (! Schema::hasTable('url_rules')) {
-                return [];
-            }
-
-            $rules = [];
-            foreach (UrlRule::query()->get(['source_path', 'status_code', 'target_path']) as $rule) {
-                $matchKey = UrlRule::matchKey($rule->source_path);
-                if ($matchKey === null) {
-                    continue;
-                }
-                $rules[$matchKey] = [
-                    'code'   => (int) $rule->status_code,
-                    'target' => filled($rule->target_path) ? UrlRule::normalizePath((string) $rule->target_path) : null,
-                    'source' => $rule->source_path,
-                ];
-            }
-
-            return $rules;
-        });
+        // 先取得代号再查库。失效时淘汰代号，晚到的旧读者只能回填旧键。
+        $generation = Cache::rememberForever($key.':generation', static fn () => bin2hex(random_bytes(16)));
+        $map = Cache::remember($key.':'.$generation, 3600, fn () => $this->readRules());
 
         // 动态对齐当前 trailing_slash 配置，兼容存量库/旧缓存中历史写入的 target_path
         foreach ($map as $matchKey => $entry) {
@@ -168,7 +154,29 @@ class UrlGovernanceService
             }
         }
 
-        return $this->rulesCache = $map;
+        return $local[$slot] = $map;
+    }
+
+    private function readRules(): array
+    {
+        if (! Schema::hasTable('url_rules')) {
+            return [];
+        }
+
+        $rules = [];
+        foreach (UrlRule::query()->get(['source_path', 'status_code', 'target_path']) as $rule) {
+            $matchKey = UrlRule::matchKey($rule->source_path);
+            if ($matchKey === null) {
+                continue;
+            }
+            $rules[$matchKey] = [
+                'code'   => (int) $rule->status_code,
+                'target' => filled($rule->target_path) ? UrlRule::normalizePath((string) $rule->target_path) : null,
+                'source' => $rule->source_path,
+            ];
+        }
+
+        return $rules;
     }
 
     /**
@@ -194,9 +202,21 @@ class UrlGovernanceService
 
     public function forgetCache(): void
     {
-        $this->rulesCache = null;
         $key = (string) config('nova-admin.url_governance.cache_key', 'nova_admin:url_rules');
-        Cache::forget($key);
+        $invalidate = static function () use ($key): void {
+            app()->forgetInstance('nova-admin.url-rule-snapshots');
+            $generation = Cache::get($key.':generation');
+            if ($generation !== null) {
+                Cache::forget($key.':generation');
+                Cache::forget($key.':'.$generation);
+            }
+            Cache::forget($key); // 兼容升级期间仍使用单键的旧进程。
+        };
+        if (DB::transactionLevel() > 0) {
+            DB::afterCommit($invalidate);
+        } else {
+            $invalidate();
+        }
     }
 
     /** 内容重新上线时只移除占用现址的规则，不触发撤销治理时的内容恢复回调。 */

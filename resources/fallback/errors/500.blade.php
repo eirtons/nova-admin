@@ -12,7 +12,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="robots" content="noindex">
-    <title>Service Unavailable</title>
+    <title>Internal Server Error</title>
     <style>
         body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
                font-family: system-ui, -apple-system, "Segoe UI", sans-serif; color: #171717; background: #fff; }
@@ -28,7 +28,7 @@
 <body>
     <div class="box">
         <p class="code">500</p>
-        <h1>Service unavailable</h1>
+        <h1>Internal Server Error</h1>
         <p>Something went wrong on our end. Please try again later.</p>
         <a href="{{ url('/') }}">Back to home</a>
     </div>
