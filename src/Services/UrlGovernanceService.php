@@ -470,6 +470,7 @@ class UrlGovernanceService
         $revoked = 0;
         $restored = 0;
 
+        $wasMuted = UrlRule::$muted;
         UrlRule::$muted = true;
         try {
             DB::transaction(function () use ($ruleList, $restoreContent, &$revoked, &$restored): void {
@@ -487,7 +488,7 @@ class UrlGovernanceService
                 }
             });
         } finally {
-            UrlRule::$muted = false;
+            UrlRule::$muted = $wasMuted;
         }
 
         $this->forgetCache();
@@ -812,6 +813,7 @@ class UrlGovernanceService
         $linkStats = ['records' => 0, 'links_301' => 0, 'links_410' => 0];
 
         $now = now();
+        $wasMuted = UrlRule::$muted;
         UrlRule::$muted = true;
         try {
             DB::transaction(function () use (
@@ -881,7 +883,7 @@ class UrlGovernanceService
                 }
             });
         } finally {
-            UrlRule::$muted = false;
+            UrlRule::$muted = $wasMuted;
         }
 
         $this->forgetCache();
@@ -923,11 +925,13 @@ class UrlGovernanceService
      */
     public function pathVariants(string $path): array
     {
+        $base = UrlRule::matchKey($path);
+
         return array_values(array_unique(array_filter(
             [
                 $path,
-                UrlRule::normalizePath($path, false),
-                UrlRule::normalizePath($path, true),
+                $base,
+                $base !== null && $base !== '/' ? $base.'/' : null,
             ],
             static fn (?string $v): bool => $v !== null && $v !== '',
         )));

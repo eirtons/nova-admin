@@ -19,6 +19,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Schema;
 use Inova\NovaAdmin\Concerns\RecordsGoneOnDelete;
+use Inova\NovaAdmin\Concerns\SyncsUrlRules;
 use Inova\NovaAdmin\Facades\UrlGovernance;
 use Inova\NovaAdmin\Filament\Pages\SiteOpsPage;
 use Inova\NovaAdmin\Filament\Resources\UrlRuleResource;
@@ -77,6 +78,71 @@ class UrlGovernanceTest extends TestCase
         UrlGovernance::clearAdapters();
         UrlGovernance::forgetCache();
         parent::tearDown();
+    }
+
+    public function test_saved_paths_republish_rename_reverse_withdraw_and_delete_from_original(): void
+    {
+        $guide = LifecycleGuide::create(['title' => 'one', 'slug' => 'one', 'status' => 'draft']);
+        UrlGovernance::saveRule('/guides/one', 410);
+        $guide->update(['status' => 'published']);
+        $this->assertDatabaseCount('url_rules', 0);
+        $guide->update(['slug' => 'two']);
+        $this->assertDatabaseHas('url_rules', ['source_path' => '/guides/one', 'target_path' => '/guides/two']);
+        $guide->update(['slug' => 'one']);
+        $this->assertDatabaseCount('url_rules', 1);
+        $this->assertDatabaseHas('url_rules', ['source_path' => '/guides/two', 'target_path' => '/guides/one']);
+        $guide->update(['slug' => 'three', 'status' => 'draft']);
+        $this->assertDatabaseCount('url_rules', 0);
+        $guide->update(['status' => 'published']);
+        $guide->fill(['status' => 'draft', 'slug' => 'unsaved'])->delete();
+        $this->assertDatabaseHas('url_rules', ['source_path' => '/guides/three', 'status_code' => 410]);
+    }
+
+    public function test_restore_rejects_live_or_alias_and_respects_outer_mute(): void
+    {
+        $guide = LifecycleGuide::create(['title' => 'one', 'slug' => 'one', 'status' => 'published']);
+        UrlGovernance::registerEloquent(
+            model: LifecycleGuide::class,
+            findByPath: fn () => $guide,
+            isLive: fn ($record) => $record->status === 'published',
+            retire: fn () => null,
+            restore: fn () => true,
+        );
+        $options = ['rebuild_sitemap' => false, 'purge_edge_cache' => false];
+        $revoke = fn ($path) => UrlGovernance::revokeRules([UrlGovernance::saveRule($path, 410)], $options)['restored'];
+        $this->assertSame(0, $revoke('/guides/one'));
+        UrlRule::$muted = true;
+        try {
+            $guide->update(['slug' => 'two']);
+            $this->assertDatabaseCount('url_rules', 0);
+            $guide->update(['status' => 'archived']);
+            $this->assertSame(0, $revoke('/guides/one'));
+            $this->assertSame(1, $revoke('/guides/two/'));
+            $this->assertTrue(UrlRule::$muted);
+        } finally {
+            UrlRule::$muted = false;
+        }
+    }
+
+    public function test_historical_slash_on_html_is_found_without_changing_canonical_url(): void
+    {
+        $this->assertSame(['/a.html', '/a.html/'], UrlGovernance::pathVariants('/a.html'));
+        $this->assertSame('/a.html', UrlRule::normalizePath('/a.html/', true));
+        $this->assertSame(['/'], UrlGovernance::pathVariants('/'));
+    }
+
+    public function test_fallback_500_renders_without_database(): void
+    {
+        config(['app.debug' => false]);
+        $queries = [];
+        Route::get('/test-failure', function () use (&$queries) {
+            DB::connection()->beforeExecuting(function ($sql) use (&$queries) {
+                $queries[] = $sql;
+            });
+            abort(500);
+        });
+        $this->get('/test-failure')->assertStatus(500)->assertSee('Service unavailable');
+        $this->assertSame([], $queries);
     }
 
     public function test_path_cleanup_distinguishes_source_rules_and_incoming_redirects(): void
@@ -1248,6 +1314,20 @@ class SampleEnumGuideModel extends Model
             'status' => SampleGuideStatus::class,
         ];
     }
+
+    public function urlGovernancePath(): ?string
+    {
+        return '/guides/'.$this->slug;
+    }
+}
+
+class LifecycleGuide extends Model
+{
+    use SyncsUrlRules;
+
+    protected $table = 'sample_guides';
+
+    protected $guarded = [];
 
     public function urlGovernancePath(): ?string
     {

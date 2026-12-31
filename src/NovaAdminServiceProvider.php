@@ -220,6 +220,11 @@ class NovaAdminServiceProvider extends ServiceProvider
 
     protected function registerViewComposers(): void
     {
+        // Laravel 每次渲染异常都会按 view.paths 重建 errors 命名空间，宿主定制页优先。
+        $paths = config('view.paths', []);
+        $paths[] = __DIR__.'/../resources/fallback';
+        config(['view.paths' => array_values(array_unique($paths))]);
+
         // nova.public 路由没有 ShareErrorsFromSession 注入 $errors，视图里引用 $errors
         // 会直接 500。共享一个空袋子兜底；web 组的请求仍会被覆盖成真实错误。
         View::share('errors', new ViewErrorBag);

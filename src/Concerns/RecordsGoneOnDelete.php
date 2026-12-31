@@ -17,6 +17,7 @@ trait RecordsGoneOnDelete
     public static function bootRecordsGoneOnDelete(): void
     {
         static::deleted(function (self $model): void {
+            $model = $model->originalUrlModel();
             if (! $model->isLiveForUrlGovernance()) {
                 return;
             }
@@ -28,6 +29,11 @@ trait RecordsGoneOnDelete
 
             app(UrlGovernanceService::class)->recordGone($path, 'deleted');
         });
+    }
+
+    private function originalUrlModel(): static
+    {
+        return $this->newInstance([], true)->setRawAttributes($this->getRawOriginal(), true);
     }
 
     public function isLiveForUrlGovernance(): bool

@@ -3,6 +3,7 @@
 namespace Inova\NovaAdmin\UrlGovernance;
 
 use Closure;
+use Inova\NovaAdmin\Models\UrlRule;
 
 /**
  * 宿主站内容适配器：屏蔽不同站点的表名（articles / games / tools / countries 等）、
@@ -10,6 +11,8 @@ use Closure;
  */
 class ContentAdapter
 {
+    public readonly ?Closure $restore;
+
     /**
      * @param  string  $name  展示名称（如「文章（articles）」）
      * @param  Closure(string): mixed  $findByPath  按规范化路径查找单条内容记录（未找到返回 null）
@@ -40,8 +43,24 @@ class ContentAdapter
         public readonly ?Closure $pathOf = null,
         public readonly array $selectColumns = [],
         public readonly ?Closure $afterLinkRewrite = null,
-        public readonly ?Closure $restore = null,
-    ) {}
+        ?Closure $restore = null,
+    ) {
+        // 在适配器入口统一守卫，直接调用和批量撤销走同一条恢复路径。
+        $this->restore = $restore === null ? null : static function (mixed $record, UrlRule $rule) use ($restore, $isLive, $pathOf) {
+            if ($isLive($record)) {
+                return false;
+            }
+
+            if (is_object($record) && (method_exists($record, 'urlGovernancePath') || $pathOf !== null)) {
+                $path = method_exists($record, 'urlGovernancePath') ? $record->urlGovernancePath() : $pathOf($record);
+                if (blank($path) || UrlRule::matchKey($path) !== UrlRule::matchKey($rule->source_path)) {
+                    return false;
+                }
+            }
+
+            return $restore($record, $rule);
+        };
+    }
 
     public function supportsLinkRewrite(): bool
     {
